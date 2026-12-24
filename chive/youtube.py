@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any
 from urllib.parse import urlparse
 
@@ -44,6 +45,7 @@ def entry_to_video(entry: dict[str, Any]) -> dict[str, Any] | None:
         "thumbnail": thumbnail_for(vid, thumb),
         "duration": entry.get("duration"),
         "upload_date": entry.get("upload_date"),
+        "date_approx": bool(entry.get("upload_date")),      # see fetch_entries
         "view_count": entry.get("view_count"),
         "channel": entry.get("channel") or entry.get("uploader"),
     }
@@ -106,20 +108,25 @@ def filters_active(f: dict[str, Any], sort: str) -> bool:
     return any(f.get(k) not in (None, "") for k in FILTER_KEYS) or bool(sort and sort != "newest")
 
 
-def fetch_entries(url: str, end: int) -> list[dict[str, Any]]:
+def fetch_entries(url: str, end: int, cookies: Sequence[str] = ()) -> list[dict[str, Any]]:
     """Flat-playlist entries 1..end for `url`, from cache when deep enough.
 
     For channels, `--playlist-items 51:100` often returns nothing because
     yt-dlp never walks the continuation tokens past the first batch, so we
-    always ask for 1:end and slice locally."""
-    cached = SCRAPE_CACHE.get(url)
+    always ask for 1:end and slice locally.
+
+    A channel page only says "3 years ago"; `approximate_date` turns that into
+    a date. Without it there would be none, and date filters would do nothing."""
+    key = (url, *cookies)
+    cached = SCRAPE_CACHE.get(key)
     if cached and cached["end"] >= end:
         return cached["entries"]
     entries = ytdlp.run_json_lines(
         ["--flat-playlist", "--dump-json", "--no-warnings", "--ignore-no-formats-error",
-         "--playlist-items", f"1:{end}", "--", url],
+         "--extractor-args", "youtubetab:approximate_date",
+         "--playlist-items", f"1:{end}", *cookies, "--", url],
         timeout=config.SCRAPE_TIMEOUT, what="scrape")
-    SCRAPE_CACHE.set(url, {"entries": entries, "end": end})
+    SCRAPE_CACHE.set(key, {"entries": entries, "end": end})
     return entries
 
 
@@ -141,7 +148,8 @@ def _videos(entries: list[dict[str, Any]], ignore_shorts: bool):
 
 
 def scrape_channel(url: str, page: int, page_size: int, ignore_shorts: bool = True,
-                   filters: dict[str, Any] | None = None, sort: str = "newest") -> dict[str, Any]:
+                   filters: dict[str, Any] | None = None, sort: str = "newest",
+                   cookies: Sequence[str] = ()) -> dict[str, Any]:
     """One page of videos from a channel/playlist URL.
 
     Unfiltered, this pages a sliding window of the channel (fast). With any
@@ -155,7 +163,7 @@ def scrape_channel(url: str, page: int, page_size: int, ignore_shorts: bool = Tr
 
     if not filters_active(filters, sort):
         start, end = (page - 1) * page_size, page * page_size
-        window = fetch_entries(url, end)[start:end]
+        window = fetch_entries(url, end, cookies)[start:end]
         videos, channel, skipped = _videos(window, ignore_shorts)
         # page_entries is the raw window size: the UI pages on it, because a
         # window full of hidden Shorts still has more pages behind it.
@@ -163,7 +171,7 @@ def scrape_channel(url: str, page: int, page_size: int, ignore_shorts: bool = Tr
                 "count": len(videos), "page_entries": len(window),
                 "skipped_shorts": skipped, "filtered": False}
 
-    entries = fetch_entries(url, config.SCRAPE_ALL_CAP)
+    entries = fetch_entries(url, config.SCRAPE_ALL_CAP, cookies)
     videos, channel, skipped = _videos(entries, ignore_shorts)
     matched = sort_videos([v for v in videos if passes_filters(v, filters)], sort)
     total = len(matched)

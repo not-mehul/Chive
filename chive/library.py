@@ -15,11 +15,13 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from . import config
 from .util import atomic_write_json, load_json_safely
 
 # Written next to a download; on their own they don't mean we have it.
 _SIDECAR_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".srt", ".vtt", ".ass", ".lrc",
                      ".json", ".description", ".nfo"}
+_MAX_SEGMENT_BYTES = 200
 _IN_PROGRESS_SUFFIXES = (".part", ".ytdl", ".temp")
 VIDEO_ID_RE = re.compile(r"\[([0-9A-Za-z_-]{11})\]")
 POD_TAG_RE = re.compile(r"\[([0-9a-f]{8})\]$")
@@ -31,8 +33,12 @@ def safe_segment(name: str) -> str:
     """A filesystem-safe path segment, also safe as literal text in a yt-dlp
     output template."""
     s = _FS_BAD.sub("", name or "")
-    s = re.sub(r"\s+", " ", s).strip().strip(".")
-    return s[:120] or "untitled"
+    s = re.sub(r"\s+", " ", s).strip().strip(".")[:120]
+    # File systems limit names to 255 bytes: 85 Japanese characters. This
+    # leaves room for a tag, the extension and temporary suffixes.
+    if len(s.encode("utf-8", "ignore")) > _MAX_SEGMENT_BYTES:
+        s = s.encode("utf-8", "ignore")[:_MAX_SEGMENT_BYTES].decode("utf-8", "ignore").rstrip(" .")
+    return s or "untitled"
 
 
 def pod_tag(guid: str) -> str:
@@ -57,10 +63,14 @@ def _finished_files(folder: Path, recursive: bool):
 
 
 def scan_video_ids(folder: Path) -> set[str]:
-    """YouTube ids of finished downloads anywhere under `folder`."""
+    """YouTube ids of finished downloads anywhere under `folder`, except in
+    the Music/<artist>/<album> and Web/<site>/<uploader> folders."""
     ids: set[str] = set()
     for p in _finished_files(folder, recursive=True):
         if p.suffix.lower() in _SIDECAR_SUFFIXES:
+            continue
+        parts = p.relative_to(folder).parts
+        if len(parts) >= 4 and parts[0] in (config.MUSIC_DIR, config.WEB_DIR):
             continue
         m = VIDEO_ID_RE.search(p.name)
         if m:

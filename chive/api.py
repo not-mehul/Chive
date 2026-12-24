@@ -133,6 +133,7 @@ def create_app(manager: QueueManager,
     @app.route("/api/health")
     def health():
         dl_dir = manager.download_dir
+        js_runtime, youtube_problem = ytdlp.youtube_support()
         free = disk_free(dl_dir)
         return jsonify({
             "ok": True,
@@ -140,6 +141,8 @@ def create_app(manager: QueueManager,
             "yt_dlp": ytdlp.available(),
             "yt_dlp_version": ytdlp.version(),
             "yt_dlp_source": ytdlp.source(),   # "module" streams reliably; "binary" may buffer
+            "js_runtime": js_runtime,
+            "youtube_problem": youtube_problem,
             "ffmpeg": ytdlp.ffmpeg_available(),
             "ffmpeg_version": ytdlp.ffmpeg_version(),
             "download_dir": str(dl_dir),
@@ -188,11 +191,12 @@ def create_app(manager: QueueManager,
             result = youtube.scrape_channel(
                 value, page, config.SCRAPE_PAGE_SIZE,
                 ignore_shorts=bool(data.get("ignore_shorts", True)),
-                filters=filters, sort=data.get("sort") or "newest")
+                filters=filters, sort=data.get("sort") or "newest",
+                cookies=manager.settings_copy().cookie_args())
         except RuntimeError as exc:
             return _error(str(exc), 502)
         result["resolved_url"] = value
-        have = manager.downloaded_ids()
+        have = manager.downloaded_ids("youtube")
         for v in result.get("videos", []):
             v["downloaded"] = v.get("video_id") in have
         if page == 1:
@@ -225,32 +229,31 @@ def create_app(manager: QueueManager,
                 query=(data.get("query") or "").strip() or None)
         except RuntimeError as exc:
             return _error(str(exc), 502)
-        have = (manager.podcast_downloaded(result["podcast"], result["videos"])
-                | manager.library.ids(manager.download_dir))
+        have = manager.podcast_downloaded(result["podcast"], result["videos"])
         for v in result["videos"]:
             v["downloaded"] = v["video_id"] in have
         result["followed"] = any(f["feed_url"] == feed for f in subscriptions.follows(manager))
         return jsonify(result)
 
-    def _resolved(resolver, text):
+    def _resolved(resolver, text, source):
         try:
-            result = resolver(text)
+            result = resolver(text, cookies=manager.settings_copy().cookie_args())
         except ValueError as exc:
             return _error(str(exc), 400)
         except RuntimeError as exc:
             return _error(str(exc), 502)
-        have = manager.downloaded_ids()
+        have = manager.downloaded_ids(source)
         for v in result["videos"]:
             v["downloaded"] = v.get("video_id") in have
         return jsonify(result)
 
     @app.post("/api/music/resolve")
     def api_music_resolve():
-        return _resolved(music.resolve, _body().get("input") or "")
+        return _resolved(music.resolve, _body().get("input") or "", "music")
 
     @app.post("/api/web/resolve")
     def api_web_resolve():
-        return _resolved(web.resolve, _body().get("url") or "")
+        return _resolved(web.resolve, _body().get("url") or "", "web")
 
     # ----- podcast follows ----------------------------------------------------
 
@@ -471,7 +474,7 @@ def create_app(manager: QueueManager,
         if cmd is None:
             return _error("yt-dlp is not installed", 400)
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired:
             return _error("yt-dlp update timed out", 504)
         except OSError as exc:

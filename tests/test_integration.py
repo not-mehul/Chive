@@ -2,15 +2,28 @@
 a local HTTP server. Skipped when the yt_dlp module isn't installed."""
 
 import json
+import os
 import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import support
-from support import HAS_FFMPEG, MediaServer, make_audio, make_image, make_manager, probe, status_of, wait_for
+from support import (
+    HAS_FFMPEG,
+    MediaServer,
+    make_audio,
+    make_image,
+    make_item,
+    make_manager,
+    make_video,
+    probe,
+    status_of,
+    wait_for,
+)
 
-from chive import ytdlp
+from chive import commands, config, ytdlp
+from chive.settings import Settings
 
 
 @unittest.skipUnless(ytdlp.runner_cmd(), "yt_dlp module not installed")
@@ -80,6 +93,15 @@ class RunnerIntegrationTests(unittest.TestCase):
         wait_for(lambda: status_of(self.m, it.id) in ("completed", "failed"), timeout=60)
         self.assertEqual(self.m.item(it.id)["message"], "Saved")
         self.assertEqual(path.stat().st_size, 256 * 1024)
+
+    def test_downloads_run_in_utf8_whatever_the_system_uses(self):
+        # cp1252 is what Python uses for a pipe on most Windows systems.
+        with mock.patch.dict(os.environ, {"PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}):
+            it = self._download("g-utf8", "日本語")
+        self.assertEqual(it["message"], "Saved")
+        self.assertTrue(any("filepath:" in ln and "日本語" in ln for ln in self.m.get_log(it["id"])))
+        self.assertTrue(Path(it["output_file"]).is_file())
+        self.assertIn("日本語", it["output_file"])
 
     def test_an_address_is_never_read_as_an_option(self):
         # Past the queue's own check, so this exercises the `--` alone.
@@ -178,6 +200,115 @@ class MusicIntegrationTests(unittest.TestCase):
         self.assertEqual((lib["source"], lib["video_id"], lib["artist"]), ("music", "t1", "The Chives"))
         log = m.get_log(it.id)
         self.assertIn("[postprocess] ChiveFinish", log)
+
+
+@unittest.skipUnless(ytdlp.module_available(), "yt_dlp module not installed")
+class FormatSelectionTests(unittest.TestCase):
+    """What each quality really picks, decided by yt-dlp from a format list."""
+
+    AUDIO = [dict(format_id="m4a", ext="m4a", vcodec="none", acodec="mp4a.40.2", abr=128),
+             dict(format_id="opus", ext="webm", vcodec="none", acodec="opus", abr=140)]
+
+    @staticmethod
+    def _video(fid, height, ext, width=None, fps=30):
+        return dict(format_id=fid, height=height, width=width or height * 16 // 9, ext=ext, fps=fps,
+                    vcodec="avc1" if ext == "mp4" else "vp9", acodec="none")
+
+    def _pick(self, quality, formats):
+        import yt_dlp
+        cmd = commands.build_command(make_item(quality=quality), Settings())
+        opts = yt_dlp.parse_options(cmd[len(ytdlp.runner_cmd()):]).ydl_opts
+        with yt_dlp.YoutubeDL({"format": opts["format"], "format_sort": opts.get("format_sort", []),
+                               "quiet": True, "no_warnings": True}) as ydl:
+            info = {"id": "x", "title": "t", "extractor": "e", "extractor_key": "E", "webpage_url": "http://x",
+                    "formats": [{"url": "http://x/" + f["format_id"], "protocol": "https", **f} for f in formats]}
+            return ydl.process_video_result(info, download=False)["format_id"]
+
+    def test_resolution_comes_before_container(self):
+        v = self._video
+        formats = [v("mp4-720", 720, "mp4"), v("webm-1080", 1080, "webm"), v("mp4-1080", 1080, "mp4"),
+                   v("webm-2160", 2160, "webm"), *self.AUDIO]
+        self.assertEqual(self._pick("4k", formats), "webm-2160+m4a")
+        self.assertEqual(self._pick("1080p", formats), "mp4-1080+m4a")      # MP4 between equals
+        self.assertEqual(self._pick("720p", formats), "mp4-720+m4a")
+
+    def test_vertical_video_uses_its_short_side(self):
+        formats = [self._video("hd", 1920, "mp4", width=1080), self._video("sd", 1280, "mp4", width=720), *self.AUDIO]
+        self.assertEqual(self._pick("1080p", formats), "hd+m4a")
+        self.assertEqual(self._pick("720p", formats), "sd+m4a")
+
+    def test_the_closest_is_used_when_nothing_is_small_enough(self):
+        formats = [self._video("uhd", 2160, "mp4"), self._video("qhd", 1440, "mp4"), *self.AUDIO]
+        self.assertEqual(self._pick("1080p", formats), "qhd+m4a")
+
+    def test_every_quality_copes_with_a_single_unknown_file(self):
+        for quality in config.QUALITY_PRESETS:
+            self.assertEqual(self._pick(quality, [dict(format_id="0", ext="mp4")]), "0", quality)
+
+
+@unittest.skipUnless(ytdlp.runner_cmd() and HAS_FFMPEG, "needs the yt_dlp module and ffmpeg")
+class VideoIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.media = MediaServer()
+        d = support.tmpdir()
+        for path in (make_video(d / "clip.webm"), make_video(d / "clip.mp4"), make_audio(d / "clip.mp3", 1),
+                     make_image(d / "thumb.jpg")):
+            cls.media.add(path.name, 1)
+            cls.media.files[path.name] = path.read_bytes()
+        cls.base = cls.media.add("x", 1)[:-1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.media.close()
+
+    def _from_site(self, ext, title="Clip", **env):
+        """Chive's own command, run on what a site's extractor would report."""
+        d = support.tmpdir()
+        info = d / "v.info.json"
+        info.write_text(json.dumps({
+            "id": "abcdefghijk", "title": title, "uploader": "Chan", "extractor": "youtube",
+            "extractor_key": "Youtube", "webpage_url": self.base, "thumbnail": self.base + "thumb.jpg",
+            "formats": [{"format_id": "1", "url": self.base + "clip." + ext, "ext": ext, "height": 240,
+                         "width": 320, "vcodec": "x", "acodec": "x", "protocol": "http"}]}))
+        s = Settings()
+        s.update({"download_dir": str(d / "dl"), "use_archive": False})
+        cmd = commands.build_command(make_item(), s)[:-2] + ["--load-info-json", str(info)]
+        out = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+                             env={**os.environ, **env})
+        files = [json.loads(ln[8:]) for ln in out.stdout.splitlines() if ln.startswith("[YTFILE]")]
+        return out, files, d / "dl"
+
+    def test_webm_without_room_for_a_thumbnail_is_not_a_failure(self):
+        out, files, folder = self._from_site("webm")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("thumbnail could not be embedded", out.stdout)
+        self.assertEqual([p.name for p in folder.rglob("*") if p.is_file()], ["Clip [abcdefghijk].webm"])
+        self.assertTrue(files[0]["path"].endswith("Clip [abcdefghijk].webm"))
+
+    def test_mp4_still_gets_its_thumbnail(self):
+        out, files, folder = self._from_site("mp4")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn(1, [pic for _, _, pic in probe(files[0]["path"])["streams"]])
+        self.assertEqual(len([p for p in folder.rglob("*") if p.is_file()]), 1)
+
+    def test_long_non_latin_title_in_a_legacy_encoding(self):
+        # cp1252 is what Python uses for a pipe on most Windows systems.
+        out, files, _ = self._from_site("webm", title="長い題名" * 25, PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        name = Path(files[0]["path"]).name
+        self.assertTrue(name.startswith("長い題名") and name.endswith(" [abcdefghijk].webm"), name)
+        self.assertTrue(Path(files[0]["path"]).is_file())
+
+    def test_direct_links_to_files_in_any_site_mode(self):
+        m = make_manager(start_dispatcher=True)
+        self.addCleanup(m.shutdown)
+        items = m.add([{"video_id": n, "url": self.base + n, "title": n} for n in ("clip.mp4", "clip.mp3")],
+                      "1080p", [], source="web")
+        m.start()
+        for it in items:
+            wait_for(lambda it=it: status_of(m, it.id) in ("completed", "failed"), timeout=60)
+            self.assertEqual(m.item(it.id)["message"], "Saved")
 
 
 if __name__ == "__main__":

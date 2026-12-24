@@ -50,6 +50,20 @@ class ScrapeTests(unittest.TestCase):
         youtube.scrape_channel("http://other", 1, 50)
         self.assertEqual(self.run.call_count, 2)
 
+    def test_dates_are_requested_and_marked_approximate(self):
+        self.entries[1].pop("upload_date")
+        page = youtube.scrape_channel("http://chan", 1, 50, ignore_shorts=False)
+        args = self.run.call_args.args[0]
+        self.assertEqual(args[args.index("--extractor-args") + 1], "youtubetab:approximate_date")
+        self.assertEqual((page["videos"][0]["date_approx"], page["videos"][1]["date_approx"]), (True, False))
+
+    def test_cookies_are_used_and_cached_separately(self):
+        cookies = ["--cookies", "/c.txt"]
+        youtube.scrape_channel("http://chan", 1, 50)
+        youtube.scrape_channel("http://chan", 1, 50, cookies=cookies)
+        self.assertEqual(self.run.call_count, 2)
+        self.assertEqual(self.run.call_args.args[0][-4:], [*cookies, "--", "http://chan"])
+
     def test_title_filter_spans_whole_channel(self):
         page = youtube.scrape_channel("http://chan", 1, 50, ignore_shorts=False,
                                       filters={"query": "title 11"})
@@ -245,6 +259,11 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(library.safe_segment("  ..dots.. "), "dots")
         self.assertEqual(library.safe_segment(""), "untitled")
         self.assertEqual(len(library.safe_segment("x" * 500)), 120)
+        # Cut by bytes, never inside a character, and usable once decorated.
+        long = library.podcast_filename("長い題名" * 60, "guid", "mp3")
+        self.assertTrue(long.startswith("長い題名長い"))
+        self.assertLess(len((long + ".part-Frag1234.part").encode()), 255)
+        self.assertEqual(library.safe_segment("é" * 90), "é" * 90)       # short enough: unchanged
 
     def test_video_ids_and_archive(self):
         d = support.tmpdir()

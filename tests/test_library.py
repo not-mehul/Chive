@@ -58,8 +58,9 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(by_path["Web/Vimeo/Someone/Talk [42].webm"]["source"], "web")
         self.assertEqual(by_path["loose.mp3"]["source"], "other")
         self.assertEqual(lib["counts"], {"youtube": 1, "podcast": 1, "music": 2, "web": 1, "other": 1})
-        self.assertEqual(self.index.ids(self.root), {"vid"})
-        self.assertEqual(self.index.ids(support.tmpdir()), set())           # another folder
+        self.assertEqual(self.index.ids(self.root, "music"), {"vid"})
+        self.assertEqual(self.index.ids(self.root, "youtube"), set())
+        self.assertEqual(self.index.ids(support.tmpdir(), "music"), set())           # another folder
 
     def test_search_filter_sort_and_paging(self):
         L = lambda **kw: catalog.list_library(self.root, self.index, **kw)
@@ -228,9 +229,8 @@ class SubscriptionTests(unittest.TestCase):
                  "episodes": [{**feed["episodes"][0], "collection": "Other"}]}
         subscriptions.follow(self.m, "https://a/feed", "Show", since="20250101")
         self.assertEqual(self._sync(feed), 1)
-        self._sync(other)
-        self.m.remove(self.m.snapshot()[0]["id"])
-        self.assertEqual(self._sync(other), 1)
+        self.assertEqual(self._sync(other), 1)                  # both episode "1"s are queued
+        self.assertEqual([i["collection"] for i in self.m.snapshot()], ["Show", "Other"])
 
     def test_clearing_a_failed_episode_lets_it_be_tried_again(self):
         subscriptions.follow(self.m, "https://a/feed", "Show", since="20250101")
@@ -291,15 +291,15 @@ class ManagerLibraryTests(unittest.TestCase):
         (it,) = m.add([{"video_id": "w1", "url": "https://w/1", "title": "Clip"}], "1080p", [], source="web")
         m._items[it.id].output_file = str(clip)
         m._end_item(m._items[it.id], "completed", "Saved")
-        self.assertIn("w1", m.downloaded_ids())
+        self.assertIn("w1", m.downloaded_ids("web"))
         first = m.download_dir
         m.update_settings({"download_dir": str(support.tmpdir())})
-        self.assertNotIn("w1", m.downloaded_ids())            # not in this folder
+        self.assertNotIn("w1", m.downloaded_ids("web"))            # not in this folder
         m.update_settings({"download_dir": str(first)})
-        self.assertIn("w1", m.downloaded_ids())
+        self.assertIn("w1", m.downloaded_ids("web"))
         clip.unlink()                                          # deleted outside Chive
         m.library_changed()
-        self.assertNotIn("w1", m.downloaded_ids())
+        self.assertNotIn("w1", m.downloaded_ids("web"))
 
     def test_archive_counts_only_while_it_is_used(self):
         m = make_manager(use_archive=True)
@@ -308,6 +308,28 @@ class ManagerLibraryTests(unittest.TestCase):
         self.assertIn("aaaaaaaaaaa", m.downloaded_ids())
         m.update_settings({"use_archive": False})
         self.assertNotIn("aaaaaaaaaaa", m.downloaded_ids())
+
+    def test_a_file_counts_for_its_own_source(self):
+        m = make_manager(use_archive=False)
+        for rel in ("Chan/A [aaaaaaaaaaa].mp4", "Web/Site/Someone/B [bbbbbbbbbbb].mp4",
+                    "Music/Artist/Album/01 - C [ccccccccccc].mp3", "Web/D [ddddddddddd].mp4"):
+            path = m.download_dir / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x")
+        # The last one is by a channel that happens to be called "Web".
+        self.assertEqual(m.downloaded_ids("youtube"), {"aaaaaaaaaaa", "ddddddddddd"})
+        self.assertEqual(m.downloaded_ids("music"), set())
+
+    def test_recorded_episode_counts_only_for_its_show(self):
+        m = make_manager()
+        f = m.download_dir / "renamed.mp3"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"x")
+        m.library.record(m.download_dir, [{"path": str(f)}],
+                         {"source": "podcast", "video_id": "1", "collection": "A", "title": "x"})
+        eps = [{"video_id": "1", "title": "Ep"}, {"video_id": "2", "title": "Ep 2"}]
+        self.assertEqual(m.podcast_downloaded("A", eps), {"1"})
+        self.assertEqual(m.podcast_downloaded("B", eps), set())
 
     def test_leftover_sidecars_are_not_a_download(self):
         d = support.tmpdir()
@@ -333,7 +355,8 @@ class ManagerLibraryTests(unittest.TestCase):
         lib = catalog.list_library(m.download_dir, m.library)
         tracks = sorted((i["track"], i["title"], i["collection"]) for i in lib["items"] if i["source"] == "music")
         self.assertEqual(tracks, [(1, "One", "Album"), (2, "Two", "Album")])
-        self.assertIn("alb", m.downloaded_ids())
+        self.assertIn("alb", m.downloaded_ids("music"))
+        self.assertNotIn("alb", m.downloaded_ids("youtube"))            # the video itself can still be saved
         types = [json.loads(q.get_nowait())["type"] for _ in range(q.qsize())]
         self.assertIn("library", types)
 

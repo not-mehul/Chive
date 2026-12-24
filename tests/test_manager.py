@@ -54,6 +54,16 @@ class QueueMutationTests(unittest.TestCase):
         # A podcast episode without a URL can't be downloaded.
         self.assertEqual(self.m.add([{"video_id": "h"}], None, [], source="podcast"), [])
 
+    def test_same_id_in_another_source_or_show_is_not_a_duplicate(self):
+        ep = {"video_id": "1", "url": "https://x/1.mp3", "title": "One"}
+        for show in ("A", "B"):
+            self.assertEqual(len(self.m.add([{**ep, "collection": show}], None, [], source="podcast")), 1)
+            self.assertEqual(self.m.add([{**ep, "collection": show}], None, [], source="podcast"), [])
+        video = {"video_id": "v", "url": "https://x/v", "title": "V"}
+        for source in ("youtube", "music", "web"):
+            self.assertEqual(len(self.m.add([video], "1080p", [], source=source)), 1, source)
+        self.assertEqual(self.m.add([video], "1080p", [], source="music"), [])
+
     def test_only_links_are_queued(self):
         bad = ["--config-locations=x", "-v", "file:///etc/passwd", "FILE:/etc/passwd", "/etc/passwd", "C:\\x",
                "ytdl", "", 5, "https://x/\x00"]

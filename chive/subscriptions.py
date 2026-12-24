@@ -73,9 +73,7 @@ def _sync_show(manager: QueueManager, show: dict[str, Any], queue: list[dict[str
         it["video_id"] for it in queue if it["source"] == "podcast" and it["collection"] == name}
     manager.seen_episodes.add(library.episode_key(name, e["video_id"])
                               for e in episodes if e["video_id"] in ours)
-    have = (ours | {it["video_id"] for it in queue if it["status"] != "completed"}
-            | manager.library.ids(manager.download_dir))
-    fresh = [e for e in new_episodes(feed, show.get("since") or "", have)
+    fresh = [e for e in new_episodes(feed, show.get("since") or "", ours)
              if library.episode_key(name, e["video_id"]) not in manager.seen_episodes]
     return len(manager.add(fresh, None, [], source="podcast")) if fresh else 0
 

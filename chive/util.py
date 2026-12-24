@@ -184,6 +184,13 @@ def load_json_safely(path: Path) -> tuple[dict[str, Any], str | None]:
     return restored or {}, message
 
 
+def utf8_env() -> dict[str, str]:
+    """The environment for yt-dlp processes. Without this, Python on Windows
+    writes to a pipe in the system's legacy encoding, which can't hold most
+    non-Latin titles and file names."""
+    return {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+
+
 def reveal_path(target: Path) -> None:
     """Open the OS file manager focused on `target` (or its parent if a file)."""
     if not target.exists():

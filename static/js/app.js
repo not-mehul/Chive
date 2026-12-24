@@ -13,7 +13,7 @@ import { focusLibrarySearch, initLibrary, onLibraryChanged, showLibrary } from "
 import { initLogViewer, openLog, showStaticLog } from "./log-viewer.js";
 import { closeModal, initModals, openModal } from "./modal.js";
 import { initNotifications, notify, updateTitle } from "./notifications.js";
-import { applyQueueEvent, isIndeterminate, queueStats, queuedVideoIds, statusText } from "./queue-model.js";
+import { applyQueueEvent, isIndeterminate, itemKey, queueStats, queuedKeys, statusText } from "./queue-model.js";
 
 const EMPTY_FILTERS = { durationMin: "", durationMax: "", viewsMin: "", viewsMax: "", dateFrom: "", dateTo: "" };
 
@@ -54,8 +54,8 @@ const state = {
   sort: "newest",
   filters: { ...EMPTY_FILTERS },
   // Clicking a card queues/unqueues it directly, so "selected" == queued.
-  queuedIds: new Set(),
-  videoById: new Map(),   // video_id → card payload, for unqueue/bulk lookups
+  queuedKeys: new Set(),
+  videoByKey: new Map(),   // itemKey → card payload, for unqueue/bulk lookups
   // Catalogues from the server (GET /api/settings) — never duplicated here.
   qualities: [],
   sbOptions: [],
@@ -289,10 +289,20 @@ async function checkHealth() {
     ? `${h.yt_dlp_version || "ok"}${h.yt_dlp_source === "binary" ? " · binary" : ""}` : "missing";
   $("#ffmpeg-ver").textContent = h.ffmpeg ? (h.ffmpeg_version || "ok") : "missing";
   $("#update-ytdlp").disabled = !h.yt_dlp;
+  $("#js-ver").textContent = h.js_runtime || "missing";
+  const notes = [];
+  if (h.youtube_problem) {
+    notes.push(`${h.youtube_problem} ${h.yt_dlp_source === "module"
+      ? "Press Update yt-dlp to install what's missing; if this stays, install Deno from deno.com."
+      : "Install Deno from deno.com, and update yt-dlp."}`);
+  }
+  if (h.yt_dlp_source === "binary") {
+    notes.push("Using the standalone yt-dlp binary — progress can stall on Windows. Run "
+      + "`pip install -r requirements.txt` in the server's Python so Chive can drive yt-dlp directly for live progress.");
+  }
   const note = $("#ytdlp-note");
-  note.hidden = h.yt_dlp_source !== "binary";
-  note.textContent = "Using the standalone yt-dlp binary — progress can stall on Windows. Run "
-    + "`pip install yt-dlp` in the server's Python so Chive can drive yt-dlp directly for live progress.";
+  note.hidden = !notes.length;
+  note.textContent = notes.join(" ");
   const read = $("#disk-readout");
   read.textContent = h.disk_free != null
     ? `${fmtBytes(h.disk_free)} free${h.disk_total ? " / " + fmtBytes(h.disk_total) : ""}` : "";
@@ -593,7 +603,7 @@ async function queueWholePodcast() {
   if (!state.podcast) return;
   try {
     const data = await post("/api/podcast/episodes", { feed_url: state.podcast.feed_url, page: 1, page_size: 5000 });
-    const eps = (data.videos || []).filter((v) => !v.downloaded && !state.queuedIds.has(v.video_id));
+    const eps = (data.videos || []).map((v) => ({ ...v, source: "podcast" })).filter((v) => !v.downloaded && !state.queuedKeys.has(itemKey(v)));
     if (!eps.length) { toast("Every episode is already downloaded or queued.", "notice"); return; }
     await queueVideos(eps, "episode");
   } catch (err) { toast(err.message, "error"); }
@@ -606,7 +616,7 @@ async function resolveList(endpoint, body, label) {
   setBusy(true, label);
   try {
     const data = await post(endpoint, body);
-    state.allVideos = data.videos || [];
+    state.allVideos = (data.videos || []).map((v) => ({ ...v, source: state.mode }));
     state.page = 1;
     state.filter = "";
     $("#grid-filter").value = "";
@@ -653,7 +663,10 @@ function pageResolved() {
 
 function showVideos(data, filtered) {
   state.videos = data.videos || [];
-  for (const v of state.videos) state.videoById.set(v.video_id, v);
+  for (const v of state.videos) {
+    v.source = state.mode;
+    state.videoByKey.set(itemKey(v), v);
+  }
   state.filtered = filtered;
   renderMeta(data);
   renderGrid();
@@ -697,19 +710,19 @@ function renderGrid() {
 }
 
 function renderCard(v) {
-  const queued = state.queuedIds.has(v.video_id);
+  const queued = state.queuedKeys.has(itemKey(v));
   const downloaded = !!v.downloaded && !queued;      // on disk and not in the queue → locked
   const title = v.title || v.video_id;
   const card = el("article", downloaded
-    ? { class: "video-card downloaded", "data-id": v.video_id, "aria-label": `Already downloaded: ${title}` }
+    ? { class: "video-card downloaded", "data-id": itemKey(v), "aria-label": `Already downloaded: ${title}` }
     : {
-      class: `video-card${queued ? " selected" : ""}`, "data-id": v.video_id, role: "button", tabindex: "0",
+      class: `video-card${queued ? " selected" : ""}`, "data-id": itemKey(v), role: "button", tabindex: "0",
       "aria-pressed": queued ? "true" : "false", "aria-label": `${queued ? "Queued: " : "Queue "}${title}`,
     });
   if (!downloaded) {
-    card.addEventListener("click", () => toggleCard(v.video_id));
+    card.addEventListener("click", () => toggleCard(itemKey(v)));
     card.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleCard(v.video_id); }
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleCard(itemKey(v)); }
     });
   }
   card.appendChild(el("div", { class: "thumb-wrap" }, [
@@ -739,13 +752,13 @@ function cardDetail(v) {
     return [what, v.artist].filter(Boolean).join(" · ");
   }
   if (state.mode === "web" && v.site) return [v.site, v.channel].filter(Boolean).join(" · ");
-  return v.upload_date ? fmtDate(v.upload_date) : "";
+  return v.upload_date ? (v.date_approx ? "≈ " : "") + fmtDate(v.upload_date) : "";
 }
 
-function markCard(videoId, on) {
-  const card = byDataId(".video-card", videoId);
+function markCard(key, on) {
+  const card = byDataId(".video-card", key);
   if (!card) return;
-  const v = state.videoById.get(videoId);
+  const v = state.videoByKey.get(key);
   if (v && v.downloaded) {        // switches between the locked and queued looks
     if (card.classList.contains("downloaded") !== on) return;
     const hadFocus = card.contains(document.activeElement);
@@ -759,7 +772,7 @@ function markCard(videoId, on) {
 }
 
 function updateSelectedCount() {
-  $("#meta-selected").textContent = String(state.videos.filter((v) => state.queuedIds.has(v.video_id)).length);
+  $("#meta-selected").textContent = String(state.videos.filter((v) => state.queuedKeys.has(itemKey(v))).length);
 }
 
 const EXTRA_FIELDS = {
@@ -775,7 +788,7 @@ function videoPayload(v) {
 
 /** Queue videos with the current choices (optimistically marked). */
 async function queueVideos(videos, noun = "item", { force = false } = {}) {
-  for (const v of videos) { state.queuedIds.add(v.video_id); markCard(v.video_id, true); }
+  for (const v of videos) { state.queuedKeys.add(itemKey(v)); markCard(itemKey(v), true); }
   updateSelectedCount();
   const r = await post("/api/queue/add", {
     videos: videos.map((v) => (force ? { ...videoPayload(v), force } : videoPayload(v))),
@@ -785,8 +798,8 @@ async function queueVideos(videos, noun = "item", { force = false } = {}) {
   if (videos.length > 1) toast(`Queued ${plural(r.count || 0, noun)}.`);
   else if (!r.count) {
     toast("Not queued — it's already in the queue, or has no link Chive can download.", "notice");
-    state.queuedIds = queuedVideoIds(state.queue);
-    markCard(videos[0].video_id, state.queuedIds.has(videos[0].video_id));
+    state.queuedKeys = queuedKeys(state.queue);
+    markCard(itemKey(videos[0]), state.queuedKeys.has(itemKey(videos[0])));
     updateSelectedCount();
   }
   return r;
@@ -795,25 +808,25 @@ async function queueVideos(videos, noun = "item", { force = false } = {}) {
 /** Queue something Chive already has (or once had) as a fresh download. */
 async function downloadAgain(v) {
   try { await queueVideos([v], "item", { force: true }); } catch (err) {
-    state.queuedIds.delete(v.video_id);
-    markCard(v.video_id, false);
+    state.queuedKeys.delete(itemKey(v));
+    markCard(itemKey(v), false);
     toast(err.message, "error");
   }
 }
 
 // Clicking a card queues it; clicking a queued (still waiting) card removes
 // it. Optimistic UI, reconciled by the SSE events.
-async function toggleCard(videoId) {
-  const v = state.videoById.get(videoId);
+async function toggleCard(key) {
+  const v = state.videoByKey.get(key);
   if (!v) return;
-  if (!state.queuedIds.has(videoId)) {
+  if (!state.queuedKeys.has(key)) {
     try { await queueVideos([v]); } catch (err) { toast(err.message, "error"); }
     return;
   }
-  const qi = state.queue.find((q) => q.video_id === videoId && (q.status === "pending" || q.status === "paused"));
+  const qi = state.queue.find((q) => itemKey(q) === key && (q.status === "pending" || q.status === "paused"));
   if (!qi) { toast("Already downloading or finished — can't unqueue.", "notice"); return; }
-  state.queuedIds.delete(videoId);
-  markCard(videoId, false);
+  state.queuedKeys.delete(key);
+  markCard(key, false);
   updateSelectedCount();
   try { await post("/api/queue/remove", { id: qi.id }); } catch (err) { toast(err.message, "error"); }
 }
@@ -822,16 +835,16 @@ async function selectPage() {
   if (state.mode === "podcast") return queueWholePodcast();
   // Music/any-site lists are fully known: queue all of them, not just this page.
   const pool = state.mode === "music" || state.mode === "web" ? state.allVideos : state.videos;
-  const toAdd = pool.filter((v) => !state.queuedIds.has(v.video_id) && !v.downloaded);
+  const toAdd = pool.filter((v) => !state.queuedKeys.has(itemKey(v)) && !v.downloaded);
   if (!toAdd.length) { toast("Nothing new to queue on this page.", "notice"); return; }
   try { await queueVideos(toAdd); } catch (err) { toast(err.message, "error"); }
 }
 
 async function clearPageSelection() {
-  const onPage = new Set(state.videos.map((v) => v.video_id));
-  const removable = state.queue.filter((q) => (q.status === "pending" || q.status === "paused") && onPage.has(q.video_id));
+  const onPage = new Set(state.videos.map(itemKey));
+  const removable = state.queue.filter((q) => (q.status === "pending" || q.status === "paused") && onPage.has(itemKey(q)));
   if (!removable.length) { toast("Nothing queued on this page to remove.", "notice"); return; }
-  for (const q of removable) { state.queuedIds.delete(q.video_id); markCard(q.video_id, false); }
+  for (const q of removable) { state.queuedKeys.delete(itemKey(q)); markCard(itemKey(q), false); }
   updateSelectedCount();
   await Promise.allSettled(removable.map((q) => post("/api/queue/remove", { id: q.id })));
 }
@@ -852,7 +865,7 @@ function freshEmptyLine() {
 function renderQueueHeader() {
   $("#q-count").textContent = String(state.queue.length);
   $("#q-meta").textContent = state.queue.length === 1 ? "item" : "items";
-  state.queuedIds = queuedVideoIds(state.queue);
+  state.queuedKeys = queuedKeys(state.queue);
   renderQueueStats();
   const empty = $("#queue-empty");
   if (!state.queue.length && empty.hidden) freshEmptyLine();
@@ -1023,15 +1036,15 @@ function handleEvent(payload) {
     patchQItem(r.item, r.statusChanged);
     renderQueueStats();
     if (r.statusChanged) {
-      state.queuedIds = queuedVideoIds(state.queue);
-      markCard(r.item.video_id, state.queuedIds.has(r.item.video_id));
+      state.queuedKeys = queuedKeys(state.queue);
+      markCard(itemKey(r.item), state.queuedKeys.has(itemKey(r.item)));
       updateSelectedCount();
       announce(r.item);
     }
   } else if (r.redraw === "removed") {
     for (const id of r.ids) { const row = byDataId(".qitem", id); if (row) row.remove(); }
     renderQueueHeader();
-    for (const v of state.videos) markCard(v.video_id, state.queuedIds.has(v.video_id));
+    for (const v of state.videos) markCard(itemKey(v), state.queuedKeys.has(itemKey(v)));
     updateSelectedCount();
   }
   switch (payload.type) {

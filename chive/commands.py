@@ -23,7 +23,7 @@ def _prefix(item: QueueItem, out_template: str, runner: list[str] | None) -> lis
     cmd = list(runner) if runner else list(ytdlp.base_cmd() or ["yt-dlp"])
     cmd += ["--newline", "--no-colors", "--no-playlist"]
     if runner is None:
-        cmd += ["--progress-template", PROGRESS_TEMPLATE]
+        cmd += ["--progress-template", PROGRESS_TEMPLATE, "--encoding", "utf-8"]
     # --print implies --quiet, which would silence every status line we rely
     # on (archive skips, destinations, errors in context, the readable log);
     # --no-quiet undoes that while --print still reports the final path.
@@ -33,18 +33,10 @@ def _prefix(item: QueueItem, out_template: str, runner: list[str] | None) -> lis
     return cmd
 
 
-def _cookies(s: Settings) -> list[str]:
-    if s.cookies_browser:
-        return ["--cookies-from-browser", s.cookies_browser]
-    if s.cookies_file:
-        return ["--cookies", s.cookies_file]
-    return []
-
-
 def _target(item: QueueItem, s: Settings) -> list[str]:
     """The end of every command. `--` ends the options, so an address can
     never be read as one, whatever it contains."""
-    return _cookies(s) + ["--", item.url]
+    return s.cookie_args() + ["--", item.url]
 
 
 def _tags_arg(tags: dict) -> list[str]:
@@ -57,6 +49,8 @@ def video_command(item: QueueItem, s: Settings, out_template: str, sponsorblock:
     audio_only = bool(preset.get("audio_only"))
     cmd = _prefix(item, out_template, ytdlp.runner_cmd())
     cmd += ["-f", preset["format"]]
+    if preset.get("sort"):
+        cmd += ["-S", preset["sort"]]
     if audio_only:
         cmd += ["-x", "--audio-format", preset["audio_format"]]
     elif "merge_output_format" in preset:
@@ -86,14 +80,17 @@ def video_command(item: QueueItem, s: Settings, out_template: str, sponsorblock:
     return cmd + _target(item, s)
 
 
+# File systems limit a name to 255 bytes, not characters. `.180B` cuts by bytes
+# and leaves room for the id, extension and yt-dlp's own temporary suffixes.
+
 def youtube_command(item: QueueItem, s: Settings) -> list[str]:
-    return video_command(item, s, str(s.download_dir / "%(uploader)s/%(title)s [%(id)s].%(ext)s"))
+    return video_command(item, s, str(s.download_dir / "%(uploader).180B/%(title).180B [%(id)s].%(ext)s"))
 
 
 def web_command(item: QueueItem, s: Settings) -> list[str]:
     # <dir>/Web/<site>/<uploader>/<title> [<id>].<ext>
     out = s.download_dir / config.WEB_DIR / "%(extractor_key)s" / \
-        "%(uploader,channel,creator|Unknown)s" / "%(title)s [%(id)s].%(ext)s"
+        "%(uploader,channel,creator|Unknown).180B" / "%(title).150B [%(id).60B].%(ext)s"
     return video_command(item, s, str(out), sponsorblock=False)
 
 

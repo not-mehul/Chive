@@ -10,6 +10,7 @@ Three ways in:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 from urllib.parse import urlparse
 
@@ -61,7 +62,7 @@ def _playlist_album(entries: list[dict[str, Any]]) -> tuple[str, str]:
     return artist or "Unknown Artist", album
 
 
-def resolve(text: str) -> dict[str, Any]:
+def resolve(text: str, cookies: Sequence[str] = ()) -> dict[str, Any]:
     """Cards for a music URL or search text. Raises ValueError/RuntimeError."""
     text = (text or "").strip()
     if not text:
@@ -78,7 +79,7 @@ def resolve(text: str) -> dict[str, Any]:
 
     entries = ytdlp.run_json_lines(
         ["--flat-playlist", "--dump-json", "--no-warnings", "--ignore-no-formats-error",
-         "--playlist-items", f"1:{config.RESOLVE_LIMIT}", "--", text],
+         "--playlist-items", f"1:{config.RESOLVE_LIMIT}", *cookies, "--", text],
         timeout=config.SCRAPE_TIMEOUT, what="music lookup")
     entries = [e for e in entries if e.get("id")]
     if not entries:

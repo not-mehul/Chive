@@ -3,7 +3,7 @@
 **ar·chive** — snip the fluff, keep the good stuff.
 
 ![CI](https://github.com/not-mehul/ytarchive/actions/workflows/ci.yml/badge.svg)
-![version](https://img.shields.io/badge/version-1.1.1-84c95c)
+![version](https://img.shields.io/badge/version-1.2.0-84c95c)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 A local web app for archiving **YouTube, podcasts, music and almost any video
@@ -52,21 +52,28 @@ Everything routes through `http://127.0.0.1:8765`.
 | ---------- | -------------------------------------------- |
 | `yt-dlp`   | scraping, downloading, SponsorBlock lookup   |
 | `ffmpeg`   | muxing, cutting sponsor segments, tagging, splitting albums |
+| `deno`     | runs YouTube's JavaScript for yt-dlp; without it some formats are missing |
 | `python3`  | runs the bridge server                       |
 
-Install them via your package manager:
+`pip install -r requirements.txt` (see *Running*) installs yt-dlp and Deno for
+you on Windows, macOS and Linux (x86-64, plus ARM on macOS and Linux), so only
+ffmpeg and Python are left. Elsewhere, get Deno from <https://deno.com>.
+Settings → *Engine & storage* shows whether each one was found.
+
+Or install them via your package manager:
 
 ```sh
 # macOS
-brew install yt-dlp ffmpeg
+brew install yt-dlp ffmpeg deno
 
 # Debian / Ubuntu
 sudo apt install ffmpeg
-pipx install yt-dlp   # or: pip install --user yt-dlp
+pipx install "yt-dlp[default,deno]"
 
 # Windows (winget)
 winget install yt-dlp.yt-dlp
 winget install Gyan.FFmpeg
+winget install DenoLand.Deno
 ```
 
 Confirm they resolve:
@@ -212,19 +219,22 @@ a background tab. The choice is stored in this browser only.
 `yt-dlp --flat-playlist --dump-json --playlist-items <start>:<end> <url>`
 and parses one JSON entry per line. Only metadata is fetched at this
 stage — no video bytes leave YouTube's servers until you queue
-something.
+something. YouTube only shows relative dates there ("3 years ago"), so dates
+are approximate and marked ≈.
 
 ### Downloading
 Each queued item becomes a `yt-dlp` subprocess with:
 
-- `-f <format>` mapped from the quality preset
+- `-f`/`-S` from the quality preset: the closest resolution first, then MP4
+  over WebM between equals
 - `--sponsorblock-remove <categories>` (cut) or `--sponsorblock-mark`
   (label as chapters) when categories are selected
 - `--write-subs`/`--embed-subs` (with `--sub-langs`) when subtitles are on —
   embedding keeps captions aligned when segments are cut
 - `--merge-output-format mp4` for video presets, `--extract-audio` for
   audio presets
-- `-o '<dir>/%(uploader)s/%(title)s [%(id)s].%(ext)s'`
+- `-o '<dir>/%(uploader).180B/%(title).180B [%(id)s].%(ext)s'` (cut by bytes,
+  so long titles in any script fit the file system's limit)
 
 When the `yt_dlp` module is importable, downloads run through
 `chive/ytdlp_runner.py`, which drives yt-dlp via its Python API and emits

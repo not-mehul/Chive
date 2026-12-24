@@ -126,11 +126,14 @@ class LibraryIndex:
             e = self._entries.get(rel)
             return dict(e) if e else None
 
-    def ids(self, root: Path) -> set[str]:
-        """Ids of recorded files that are still there, inside `root`. (Paths are
-        relative, so entries from an earlier download folder don't count.)"""
+    def ids(self, root: Path, source: str, collection: str | None = None) -> set[str]:
+        """Ids of `source`'s recorded files (of one podcast, with `collection`)
+        that are still there, inside `root`. Paths are relative, so entries
+        from an earlier download folder don't count."""
         with self._lock:
-            entries = [(rel, e["video_id"]) for rel, e in self._entries.items() if e.get("video_id")]
+            entries = [(rel, e["video_id"]) for rel, e in self._entries.items()
+                       if e.get("video_id") and (e.get("source") or guess_source(rel)) == source
+                       and (collection is None or e.get("collection") == collection)]
         return {vid for rel, vid in entries if (root / rel).is_file()}
 
     def snapshot(self) -> dict[str, dict[str, Any]]:

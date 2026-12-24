@@ -52,8 +52,15 @@ export function applyQueueEvent(queue, payload) {
 }
 
 /** Video ids currently in the queue (pending, downloading or paused). */
-export function queuedVideoIds(queue) {
-  return new Set(queue.filter((i) => ACTIVE.has(i.status)).map((i) => i.video_id));
+export function queuedKeys(queue) {
+  return new Set(queue.filter((i) => ACTIVE.has(i.status)).map(itemKey));
+}
+
+/** What makes a card or queue item the same as another (the server's rule):
+ *  ids are only unique within a source, and a podcast's within its show. */
+export function itemKey(v) {
+  const show = v.source === "podcast" ? v.collection || "Podcasts" : "";
+  return JSON.stringify([v.source, show, v.video_id]);
 }
 
 /** Headline numbers for the stats bar. */

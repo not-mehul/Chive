@@ -7,7 +7,8 @@ license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = [
     "Flask>=3.0.0",
-    "yt-dlp>=2024.1.0",
+    "yt-dlp[default]>=2025.11.12",
+    "deno>=2.3.0; (sys_platform == 'win32' and platform_machine == 'AMD64') or sys_platform == 'darwin' or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64'))",
     "waitress>=3.0.0",
 ]
 
