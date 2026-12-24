@@ -8,6 +8,7 @@ ytdlp_runner.py); without the runner they fall back to yt-dlp's embedding.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from . import config, ytdlp
 from .library import podcast_filename, safe_segment
@@ -115,7 +116,7 @@ def music_command(item: QueueItem, s: Settings) -> list[str]:
         title = safe_segment(tags.get("title") or item.title)
         name = f"{tags['track']:02d} - {title}" if tags.get("track") else title
     runner = ytdlp.runner_cmd()
-    cmd = _prefix(item, f"{folder}/{name}.%(ext)s", runner)
+    cmd = _prefix(item, str(Path(folder) / f"{name}.%(ext)s"), runner)
     cmd += ["-f", fmt["format"], "-x", "--audio-format", fmt["audio_format"], "--audio-quality", "0"]
     if runner:
         cmd += _tags_arg({**tags, "mode": mode, "cover_url": item.thumbnail,

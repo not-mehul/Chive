@@ -50,7 +50,7 @@ class FileHelperTests(unittest.TestCase):
     def test_atomic_write_and_load_roundtrip(self):
         path = support.tmpdir() / "nested" / "s.json"
         util.atomic_write_json(path, {"a": 1, "p": Path("/x")})
-        self.assertEqual(util.load_json(path), {"a": 1, "p": "/x"})
+        self.assertEqual(util.load_json(path), {"a": 1, "p": str(Path("/x"))})
         self.assertEqual([p.name for p in path.parent.iterdir()], ["s.json"])  # no temp left
 
     def test_load_json_tolerates_garbage(self):

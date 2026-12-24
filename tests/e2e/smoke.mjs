@@ -131,7 +131,7 @@ try {
   await page.click("#tab-library");
   await page.waitForSelector('.lib-card[data-path^="E2E Show/"]');
   assert.match(await page.locator(".lib-card .lib-meta").first().innerText(), /Chive QA · E2E Show/);
-  assert.equal(await page.locator("#library-count").innerText(), "1");
+  await page.waitForFunction(() => document.querySelector("#library-count").textContent === "1");   // refreshed a moment later
   await page.fill("#lib-search", "no such thing");
   await page.waitForSelector("#lib-empty:not([hidden])");
   await page.fill("#lib-search", "smoke");
