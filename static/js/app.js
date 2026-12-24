@@ -276,12 +276,16 @@ async function checkHealth() {
   let h;
   try { h = await api("/api/health"); } catch (err) { return; }
   const warn = [];
-  if (!h.yt_dlp) warn.push("yt-dlp not on PATH");
-  if (!h.ffmpeg) warn.push("ffmpeg not on PATH");
+  if (!h.yt_dlp) warn.push("yt-dlp");
+  if (!h.ffmpeg) warn.push("ffmpeg");
+  if (!h.ffprobe) warn.push("ffprobe (part of ffmpeg)");
   const hint = $("#env-hint");
   hint.textContent = warn.length
-    ? `Missing: ${warn.join(" · ")}. Install before queueing downloads.`
-    : "yt-dlp and ffmpeg detected.";
+    ? `Missing: ${warn.join(" · ")}. Downloads can fail until it's installed. If you just installed it, restart Chive.`
+    : "yt-dlp, ffmpeg and ffprobe detected.";
+  const tools = $("#tools-banner");       // role=alert: only touch it when it changes
+  if (tools.textContent !== hint.textContent) tools.textContent = hint.textContent;
+  tools.hidden = !warn.length;
   hint.classList.toggle("is-error", warn.length > 0);
   if (h.version) $("#app-version").textContent = "v" + h.version;
   if (h.disk_hard_min) state.diskHardMin = h.disk_hard_min;

@@ -57,7 +57,7 @@ Everything routes through `http://127.0.0.1:8765`.
 
 `pip install -r requirements.txt` (see *Running*) installs yt-dlp and Deno for
 you on Windows, macOS and Linux (x86-64, plus ARM on macOS and Linux), so only
-ffmpeg and Python are left. Elsewhere, get Deno from <https://deno.com>.
+ffmpeg and Python are left. Get a complete ffmpeg: it must include `ffprobe`. Elsewhere, get Deno from <https://deno.com>.
 Settings → *Engine & storage* shows whether each one was found.
 
 Or install them via your package manager:
@@ -81,6 +81,7 @@ Confirm they resolve:
 ```sh
 yt-dlp --version
 ffmpeg -version
+ffprobe -version
 ```
 
 > **Windows: install yt-dlp with pip.** When the `yt_dlp` module is importable,

@@ -90,6 +90,21 @@ class ParseLineTests(unittest.TestCase):
         self.assertEqual(progress.summary(it), "[progress]  42.0% of 1.0 MiB at 1.0 MiB/s eta 00:01")
 
 
+class MissingFfmpegTests(unittest.TestCase):
+    def test_a_missing_program_is_explained(self):
+        for line, tool in (
+                ("ERROR: Postprocessing: Unable to determine video duration: ffprobe not found. Please install or "
+                 "provide the path using --ffmpeg-location", "ffprobe"),
+                ("ERROR: Postprocessing: ffprobe and ffmpeg not found. Please install or provide the path", "ffmpeg"),
+                ("ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting", "ffmpeg")):
+            it = make_item()
+            progress.apply_line(it, line)
+            self.assertEqual(it.message, progress.FFMPEG_INCOMPLETE.format(tool))
+        it = make_item()
+        progress.apply_line(it, "ERROR: Postprocessing: ffprobe exited with code 1")
+        self.assertIn("exited with code 1", it.message)
+
+
 class AggregateProgressTests(unittest.TestCase):
     """ytdlp_runner.progress_fields folds a video+audio pick into one figure."""
 

@@ -3,6 +3,13 @@
 All notable changes to Chive are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] — Unreleased
+
+### Fixed
+- Chive checks for ffprobe as well as ffmpeg and says so on the main page when
+  either is missing. Without ffprobe, videos with SponsorBlock segments
+  downloaded and then failed.
+
 ## [1.2.0] — 2026-12-24
 
 Run `pip install -r requirements.txt` again when updating: YouTube now needs

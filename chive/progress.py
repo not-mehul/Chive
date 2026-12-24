@@ -32,8 +32,11 @@ PROGRESS, POSTPROCESS, ARCHIVED, ON_DISK, FILE, OTHER = (
 
 AGE_RESTRICTED = "Age-restricted — add cookies under Settings → Access & throughput"
 
+FFMPEG_INCOMPLETE = "{} is missing — install the complete ffmpeg package, restart Chive, then Retry"
+
 _FILEPATH_RE = re.compile(r"^filepath:(.+)$")
 _ERROR_RE = re.compile(r"^ERROR:\s*(.+)$", re.IGNORECASE)
+_NO_FFMPEG_RE = re.compile(r"\b(ffmpeg|ffprobe) (?:not found|is not installed)", re.IGNORECASE)
 _DESTINATION_RE = re.compile(r"^\[download\]\s+Destination:\s*(.+)$")
 
 _AUDIO_EXTS = {".m4a", ".mp3", ".opus", ".aac", ".wav", ".flac", ".ogg"}
@@ -185,6 +188,9 @@ def apply_line(item: QueueItem, line: str) -> str:
     err = _ERROR_RE.match(line)
     if err:
         msg = err.group(1)
+        tool = _NO_FFMPEG_RE.search(msg)
+        if tool:
+            msg = FFMPEG_INCOMPLETE.format(tool[1].lower())
         item.message = (AGE_RESTRICTED if looks_age_restricted(msg) else msg)[:200]
         return OTHER
     if looks_age_restricted(line):
