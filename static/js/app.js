@@ -6,16 +6,21 @@
 // rendering and bindings, and the view switching.
 
 import { api, post } from "./api.js";
-import { $, ICONS, byDataId, el, svgEl, toast } from "./dom.js";
+import { $, ICONS, byDataId, el, svgEl, syncChildren, toast } from "./dom.js";
 import { initEasterEggs } from "./eggs.js";
-import { fmtBytes, fmtClock, fmtDate, fmtDuration, fmtViews, plural } from "./format.js";
+import { activeFilters, fmtBytes, fmtClock, fmtDate, fmtDuration, fmtViews, plural } from "./format.js";
 import { focusLibrarySearch, initLibrary, onLibraryChanged, showLibrary } from "./library.js";
 import { initLogViewer, openLog, showStaticLog } from "./log-viewer.js";
 import { closeModal, initModals, openModal } from "./modal.js";
 import { initNotifications, notify, updateTitle } from "./notifications.js";
-import { applyQueueEvent, isIndeterminate, itemKey, queueStats, queuedKeys, statusText } from "./queue-model.js";
+import { applyQueueEvent, isIndeterminate, itemKey, newlyCompleted, queueStats, queuedKeys,
+  statusText } from "./queue-model.js";
 
 const EMPTY_FILTERS = { durationMin: "", durationMax: "", viewsMin: "", viewsMax: "", dateFrom: "", dateTo: "" };
+
+// What the grid shows: the source (`url`, or `podcast` once a show is picked
+// as { name, feed_url, artwork }) and which part of it.
+const EMPTY_VIEW = { url: "", podcast: null, page: 1, filter: "", sort: "newest", filters: EMPTY_FILTERS };
 
 const MODES = {
   youtube: { title: "Channel or playlist", placeholder: "URL, @handle, or a channel name to search…",
@@ -36,8 +41,12 @@ const MODES = {
 
 const state = {
   mode: "youtube",    // youtube | podcast | music | web
-  podcast: null,      // { name, feed_url, artwork } once a show is picked
+  view: EMPTY_VIEW,   // what is on screen
+  wanted: EMPTY_VIEW, // what was last asked for: further changes build on it
+  hint: MODES.youtube.hint,
   allVideos: [],      // music/web: the whole resolved list, paged client-side
+  capped: false,      // music/web: the list was cut short…
+  listMore: null,     // …and this fetches more of it
   follows: [],
   musicFormats: [],
   musicFormat: "mp3",
@@ -45,16 +54,12 @@ const state = {
   syncHours: 0,
   syncChoices: [0],
   remainingBefore: 0, // for the "queue finished" notification
-  channelUrl: "",
-  page: 1,
   filtered: false,
   ignoreShorts: true,
   videos: [],
-  filter: "",
-  sort: "newest",
-  filters: { ...EMPTY_FILTERS },
   // Clicking a card queues/unqueues it directly, so "selected" == queued.
   queuedKeys: new Set(),
+  clicks: new Map(),       // itemKey → queued?, for clicks the queue doesn't reflect yet
   videoByKey: new Map(),   // itemKey → card payload, for unqueue/bulk lookups
   // Catalogues from the server (GET /api/settings) — never duplicated here.
   qualities: [],
@@ -355,12 +360,13 @@ async function updateYtdlp() {
 // ---------- source: YouTube ⇄ podcast mode ----------
 
 function setMode(mode) {
+  stopLookup();
   state.mode = MODES[mode] ? mode : "youtube";
-  state.podcast = null;
+  state.view = state.wanted = EMPTY_VIEW;
   state.videos = [];
   state.allVideos = [];
-  state.page = 1;
-  state.filter = "";
+  state.capped = false;
+  state.listMore = null;
   const m = MODES[state.mode];
   document.documentElement.dataset.mode = state.mode;
   $("#mode-seg").querySelectorAll("button").forEach((b) => {
@@ -376,14 +382,76 @@ function setMode(mode) {
   gf.placeholder = m.filter;
   $("#select-page").title = m.queueAll;
   $("#src-title").textContent = m.title;
-  $("#scrape-hint").textContent = m.hint;
+  setHint(m.hint);
   hideResults();
   $("#channel-meta").hidden = true;
   $("#grid-section").hidden = true;
 }
 
 const submitSource = () => ({ podcast: podcastSearch, music: resolveMusic, web: resolveWeb }[state.mode] || scrape)();
-const loadCurrent = () => ({ podcast: loadEpisodes, music: pageResolved, web: pageResolved }[state.mode] || loadPage)();
+
+// ---------- lookups ----------
+//
+// One lookup runs at a time. Starting another, or switching mode, aborts it, so
+// a late answer can't replace a newer one or land in the wrong mode.
+
+let lookup = new AbortController();
+let filterTimer = null;
+
+function stopLookup() {
+  lookup.abort();
+  clearTimeout(filterTimer);
+  setBusy(false);
+}
+
+async function runLookup(label, work, loadingHint) {
+  stopLookup();
+  lookup = new AbortController();
+  const { signal } = lookup;
+  setBusy(true, label);
+  if (loadingHint) $("#scrape-hint").textContent = loadingHint;
+  try {
+    await work(signal);
+  } catch (err) {
+    if (signal.aborted) return;
+    revertWanted();
+    toast(err.message || String(err), "error");
+  } finally {
+    if (!signal.aborted) {
+      setBusy(false);
+      setHint(state.hint);
+    }
+  }
+}
+
+/** Show another part of the current source, e.g. load({ sort: "oldest" }).
+ *  Goes to page 1 unless a page is given. */
+function load(changes = {}) {
+  const filter = $("#grid-filter").value;
+  const page = filter === state.wanted.filter && changes.page ? changes.page : 1;
+  state.wanted = { ...state.wanted, ...changes, filter, page };
+  return ({ podcast: loadEpisodes, music: pageResolved, web: pageResolved }[state.mode] || loadPage)();
+}
+
+/** Open a channel, playlist or podcast, without the last one's filters. */
+function openSource(source) {
+  hideResults();
+  $("#grid-filter").value = "";
+  state.wanted = { ...EMPTY_VIEW, ...source };
+  return load();
+}
+
+/** The lookup brought nothing new: the controls go back to what is shown. */
+function revertWanted() {
+  state.wanted = state.view;
+  $("#grid-filter").value = state.view.filter;
+  renderFilters();
+}
+
+function setHint(text) {
+  state.hint = text;
+  $("#scrape-hint").textContent = text;
+}
 
 function hideResults() {
   const box = $("#channel-results");
@@ -407,58 +475,71 @@ function setBusy(busy, label = "Fetching…") {
 
 // ---------- YouTube ----------
 
-function filterPayload() {
-  const f = state.filters;
+function filterPayload({ filter, sort, filters: f }) {
   return {
-    query: state.filter.trim() || undefined, sort: state.sort,
+    query: filter.trim() || undefined, sort,
     duration_min: f.durationMin || undefined, duration_max: f.durationMax || undefined,
     views_min: f.viewsMin || undefined, views_max: f.viewsMax || undefined,
     date_from: f.dateFrom || undefined, date_to: f.dateTo || undefined,
   };
 }
 
+const FILTER_INPUTS = { durationMin: "#f-dur-min", durationMax: "#f-dur-max", viewsMin: "#f-views-min",
+  viewsMax: "#f-views-max", dateFrom: "#f-date-from", dateTo: "#f-date-to" };
+
+/** The sort menu, the filter fields and the tags of the filters in use. */
+let filtersInFields = EMPTY_FILTERS;
+function renderFilters() {
+  const { sort, filters } = state.wanted;
+  $("#sort-select").value = sort;
+  if (filters !== filtersInFields) {        // else leave edits that aren't applied yet
+    for (const [key, sel] of Object.entries(FILTER_INPUTS)) $(sel).value = filters[key];
+    filtersInFields = filters;
+  }
+  const active = activeFilters(filters);
+  $("#filters-n").textContent = active.length ? ` · ${active.length}` : "";
+  const box = $("#active-filters");
+  box.hidden = !active.length;
+  box.replaceChildren(...active.map(({ key, label }) => el("button", {
+    type: "button", class: "chip", title: "Remove this filter", "aria-label": `Remove filter: ${label}`,
+    onclick: () => {
+      load({ filters: { ...state.wanted.filters, [key]: "" } });
+      (box.querySelector("button") || $("#toggle-filters")).focus();
+    },
+  }, [label, svgEl(ICONS.close, 10)])));
+}
+
 async function scrape() {
   const raw = $("#channel-url").value.trim();
   if (!raw) { toast("Enter a channel URL, @handle, or a name to search.", "notice"); return; }
-  state.channelUrl = raw;
-  state.page = 1;
-  state.filter = "";
-  $("#grid-filter").value = "";
-  hideResults();
-  await loadPage();
+  await openSource({ url: raw });
 }
 
 async function loadPage() {
-  setBusy(true);
-  const hint = $("#scrape-hint");
-  const prevHint = hint.textContent;
-  if (state.page > 1 || state.filtered) {
-    hint.textContent = "Scanning the channel… filtering the whole channel can take a moment.";
-  }
-  try {
+  const want = state.wanted;
+  renderFilters();
+  const wholeChannel = want.page > 1 || want.filter.trim() || want.sort !== "newest" || activeFilters(want.filters).length;
+  await runLookup("Fetching…", async (signal) => {
     const data = await post("/api/scrape", {
-      url: state.channelUrl, page: state.page, ignore_shorts: state.ignoreShorts, ...filterPayload(),
-    });
-    if (data.needs_search) { await showChannelSearch(data.query); return; }
-    if (data.resolved_url) state.channelUrl = data.resolved_url;
-    if (typeof data.page === "number") state.page = data.page;   // the server may clamp it
-    showVideos(data, !!data.filtered);
+      url: want.url, page: want.page, ignore_shorts: state.ignoreShorts, ...filterPayload(want),
+    }, { signal });
+    if (data.needs_search) {
+      revertWanted();
+      await showChannelSearch(data.query, signal);
+      return;
+    }
+    showVideos(data, { ...want, url: data.resolved_url || want.url }, !!data.filtered);
     const note = $("#shorts-skip-note");
     note.textContent = state.ignoreShorts && data.skipped_shorts > 0
       ? `· ${plural(data.skipped_shorts, "short")} hidden ${data.filtered ? "in this channel" : "on this page"}`
       : "";
-  } catch (err) {
-    toast(err.message || String(err), "error");
-  } finally {
-    setBusy(false);
-    hint.textContent = prevHint;
-  }
+  }, wholeChannel ? "Scanning the channel… filtering the whole channel can take a moment." : null);
 }
 
-async function showChannelSearch(query) {
+async function showChannelSearch(query, signal) {
   const box = resultsNote(`Searching channels for “${query}”…`);
   try {
-    const { channels = [] } = await post("/api/search", { query });
+    const { channels = [] } = await post("/api/search", { query }, { signal });
     if (!channels.length) {
       resultsNote("No channels found. Try a more specific name or paste the channel URL.");
       return;
@@ -468,17 +549,14 @@ async function showChannelSearch(query) {
       box.appendChild(el("button", {
         type: "button", class: "channel-result",
         onclick: () => {
-          state.channelUrl = c.url;
           $("#channel-url").value = c.url;
-          hideResults();
-          state.page = 1;
-          loadPage();
+          openSource({ url: c.url });
         },
       }, [el("span", { class: "channel-result-name" }, c.name),
         el("span", { class: "channel-result-url mono" }, c.url)]));
     }
   } catch (err) {
-    resultsNote(err.message || "Search failed.");
+    if (!signal.aborted) resultsNote(err.message || "Search failed.");
   }
 }
 
@@ -487,13 +565,19 @@ async function showChannelSearch(query) {
 async function podcastSearch() {
   const q = $("#channel-url").value.trim();
   if (!q) { toast("Type a podcast name to search.", "notice"); return; }
-  state.podcast = null;
+  state.view = state.wanted = EMPTY_VIEW;
   $("#grid-section").hidden = true;
   $("#channel-meta").hidden = true;
+  setHint(MODES.podcast.hint);
   const box = resultsNote(`Searching podcasts for “${q}”…`);
-  setBusy(true, "Searching…");
-  try {
-    const { shows = [] } = await post("/api/podcast/search", { query: q });
+  await runLookup("Searching…", async (signal) => {
+    let shows;
+    try {
+      ({ shows = [] } = await post("/api/podcast/search", { query: q }, { signal }));
+    } catch (err) {
+      if (!signal.aborted) resultsNote(err.message || "Search failed.");
+      return;
+    }
     if (!shows.length) { resultsNote("No podcasts found. Try a different name."); return; }
     resultsNote("Pick a podcast:");
     for (const s of shows) {
@@ -508,11 +592,7 @@ async function podcastSearch() {
           [s.author, s.episode_count ? `· ${plural(s.episode_count, "episode")}` : ""].filter(Boolean).join(" ")),
       ])]));
     }
-  } catch (err) {
-    resultsNote(err.message || "Search failed.");
-  } finally {
-    setBusy(false);
-  }
+  });
 }
 
 // ---------- podcast follows ----------
@@ -533,7 +613,8 @@ function renderFollows() {
     ])));
   }
   const btn = $("#follow-btn");
-  const on = !!state.podcast && state.follows.some((f) => f.feed_url === state.podcast.feed_url);
+  const show = state.view.podcast;
+  const on = !!show && state.follows.some((f) => f.feed_url === show.feed_url);
   btn.textContent = on ? "Following ✓" : "Follow";
   btn.setAttribute("aria-pressed", on ? "true" : "false");
   btn.classList.toggle("active", on);
@@ -571,43 +652,31 @@ async function importOpml(file) {
 }
 
 function openPodcast(show) {
-  state.podcast = { name: show.name, feed_url: show.feed_url, artwork: show.artwork };
-  state.page = 1;
-  state.filter = "";
-  $("#grid-filter").value = "";
-  hideResults();
-  loadEpisodes();
+  return openSource({ podcast: { name: show.name, feed_url: show.feed_url, artwork: show.artwork } });
 }
 
 async function loadEpisodes() {
-  if (!state.podcast) return;
-  const hint = $("#scrape-hint");
-  const prevHint = hint.textContent;
-  hint.textContent = `Loading “${state.podcast.name}”…`;
-  setBusy(true, "Loading…");
-  try {
+  const want = state.wanted;
+  const show = want.podcast;
+  if (!show) return;
+  await runLookup("Loading…", async (signal) => {
     const data = await post("/api/podcast/episodes", {
-      feed_url: state.podcast.feed_url, page: state.page, query: state.filter.trim() || undefined,
-    });
-    if (typeof data.page === "number") state.page = data.page;
-    if (data.artwork) state.podcast.artwork = state.podcast.artwork || data.artwork;
-    showVideos(data, true);
+      feed_url: show.feed_url, page: want.page, query: want.filter.trim() || undefined,
+    }, { signal });
+    showVideos(data, { ...want, podcast: { ...show, artwork: show.artwork || data.artwork } }, true);
     renderFollows();
     $("#shorts-skip-note").textContent = "";
-    hint.textContent = `Browsing “${state.podcast.name}” — click an episode to queue it, or use Queue all.`;
-  } catch (err) {
-    hint.textContent = prevHint;
-    toast(err.message || "Could not load episodes.", "error");
-  } finally {
-    setBusy(false);
-  }
+    state.hint = `Browsing “${show.name}” — click an episode to queue it, or use Queue all.`;
+  }, `Loading “${show.name}”…`);
 }
 
 async function queueWholePodcast() {
-  if (!state.podcast) return;
+  const show = state.view.podcast;
+  if (!show) return;
   try {
-    const data = await post("/api/podcast/episodes", { feed_url: state.podcast.feed_url, page: 1, page_size: 5000 });
-    const eps = (data.videos || []).map((v) => ({ ...v, source: "podcast" })).filter((v) => !v.downloaded && !state.queuedKeys.has(itemKey(v)));
+    const data = await post("/api/podcast/episodes", { feed_url: show.feed_url, page: 1, page_size: 5000 });
+    const eps = (data.videos || []).map((v) => ({ ...v, source: "podcast" }))
+      .filter((v) => !v.downloaded && !state.queuedKeys.has(itemKey(v)));
     if (!eps.length) { toast("Every episode is already downloaded or queued.", "notice"); return; }
     await queueVideos(eps, "episode");
   } catch (err) { toast(err.message, "error"); }
@@ -617,26 +686,21 @@ async function queueWholePodcast() {
 
 async function resolveList(endpoint, body, label) {
   hideResults();
-  setBusy(true, label);
-  try {
-    const data = await post(endpoint, body);
-    state.allVideos = (data.videos || []).map((v) => ({ ...v, source: state.mode }));
-    state.page = 1;
-    state.filter = "";
-    $("#grid-filter").value = "";
-    pageResolved();
-    const hint = $("#scrape-hint");
-    if (data.kind === "playlist" && (data.album || data.title)) {
-      hint.textContent = `${data.album || data.title}${data.artist ? " — " + data.artist : ""} · `
-        + `${plural(state.allVideos.length, "item")}. Click to queue, or Queue all.`;
-    } else {
-      hint.textContent = MODES[state.mode].hint;
+  await runLookup(label, async (signal) => {
+    const data = await post(endpoint, body, { signal });
+    if (!body.more) {                    // else the same list, longer: stay where we are
+      state.wanted = EMPTY_VIEW;
+      $("#grid-filter").value = "";
     }
-  } catch (err) {
-    toast(err.message || String(err), "error");
-  } finally {
-    setBusy(false);
-  }
+    state.allVideos = (data.videos || []).map((v) => ({ ...v, source: state.mode }));
+    state.listMore = data.can_list_more ? () => resolveList(endpoint, { ...body, more: true }, "Listing…") : null;
+    state.capped = !!data.capped;
+    pageResolved();
+    state.hint = data.kind === "playlist" && (data.album || data.title)
+      ? `${data.album || data.title}${data.artist ? " — " + data.artist : ""} · `
+        + `${data.capped ? "first " : ""}${plural(state.allVideos.length, "item")}. Click to queue, or Queue all.`
+      : MODES[state.mode].hint;
+  });
 }
 
 function resolveMusic() {
@@ -652,26 +716,31 @@ function resolveWeb() {
 }
 
 function pageResolved() {
-  const q = state.filter.trim().toLowerCase();
+  const want = state.wanted;
+  const q = want.filter.trim().toLowerCase();
   const matches = q ? state.allVideos.filter((v) =>
     `${v.title} ${v.artist || ""} ${v.album || ""} ${v.channel || ""}`.toLowerCase().includes(q)) : state.allVideos;
   const totalPages = Math.max(1, Math.ceil(matches.length / 50));
-  state.page = Math.min(Math.max(1, state.page), totalPages);
-  const videos = matches.slice((state.page - 1) * 50, state.page * 50);
-  showVideos({ videos, page: state.page, total_pages: totalPages, count: videos.length, total: matches.length,
-    filtered: true }, true);
+  const page = Math.min(Math.max(1, want.page), totalPages);
+  const videos = matches.slice((page - 1) * 50, page * 50);
+  showVideos({ videos, page, total_pages: totalPages, count: videos.length, total: matches.length,
+    filtered: !!q }, want, true);
   $("#shorts-skip-note").textContent = "";
 }
 
 // ---------- the grid ----------
 
-function showVideos(data, filtered) {
+/** Put a lookup's result on screen. `view` is what was asked for. */
+function showVideos(data, view, filtered) {
+  state.view = { ...view, page: typeof data.page === "number" ? data.page : view.page };   // the server may clamp it
+  state.wanted = state.view;
   state.videos = data.videos || [];
   for (const v of state.videos) {
     v.source = state.mode;
     state.videoByKey.set(itemKey(v), v);
   }
   state.filtered = filtered;
+  renderFilters();
   renderMeta(data);
   renderGrid();
   $("#channel-meta").hidden = false;
@@ -682,9 +751,9 @@ function renderMeta(data) {
   $("#meta-page").textContent = data.total_pages ? `${data.page} / ${data.total_pages}` : String(data.page);
   $("#meta-count").textContent = String(data.count || 0);
   updateSelectedCount();
-  $("#prev-page").disabled = state.page <= 1;
+  $("#prev-page").disabled = state.view.page <= 1;
   if (state.filtered) {
-    $("#next-page").disabled = state.page >= (data.total_pages || 1);
+    $("#next-page").disabled = state.view.page >= (data.total_pages || 1);
   } else {
     // Page off the raw window, not the post-Shorts count: a page of hidden
     // Shorts still has more pages behind it.
@@ -695,7 +764,8 @@ function renderMeta(data) {
   if (state.mode === "podcast" && data.total != null) count.textContent = plural(data.total, "episode");
   else if (data.filtered) {
     count.textContent = plural(data.total, "match", "matches") + (data.capped ? " (first 2000)" : "");
-  } else count.textContent = "";
+  } else count.textContent = state.capped ? `First ${state.allVideos.length} listed` : "";
+  $("#list-more").hidden = !state.listMore;
 }
 
 function renderGrid() {
@@ -705,7 +775,7 @@ function renderGrid() {
   if (!state.videos.length) {
     empty.hidden = false;
     empty.querySelector("p").textContent = state.mode === "podcast" ? "No episodes match."
-      : (state.filter.trim() || state.filtered ? "No matches in this channel." : "No videos on this page.");
+      : (state.view.filter.trim() || state.filtered ? "No matches in this channel." : "No videos on this page.");
     return;
   }
   empty.hidden = true;
@@ -714,65 +784,103 @@ function renderGrid() {
 }
 
 function renderCard(v) {
-  const queued = state.queuedKeys.has(itemKey(v));
-  const downloaded = !!v.downloaded && !queued;      // on disk and not in the queue → locked
+  const key = itemKey(v);
   const title = v.title || v.video_id;
-  const card = el("article", downloaded
-    ? { class: "video-card downloaded", "data-id": itemKey(v), "aria-label": `Already downloaded: ${title}` }
-    : {
-      class: `video-card${queued ? " selected" : ""}`, "data-id": itemKey(v), role: "button", tabindex: "0",
-      "aria-pressed": queued ? "true" : "false", "aria-label": `${queued ? "Queued: " : "Queue "}${title}`,
-    });
-  if (!downloaded) {
-    card.addEventListener("click", () => toggleCard(itemKey(v)));
-    card.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleCard(itemKey(v)); }
-    });
-  }
-  card.appendChild(el("div", { class: "thumb-wrap" }, [
-    v.thumbnail ? el("img", { src: v.thumbnail, alt: "", loading: "lazy" }) : null,
-    v.duration ? el("span", { class: "thumb-badge" }, fmtDuration(v.duration)) : null,
-    el("span", { class: "thumb-mark" }, [svgEl(ICONS.check)]),
-    downloaded ? el("span", { class: "dl-badge" }, [svgEl(ICONS.check, 12), "In library"]) : null,
-  ]));
-  const meta = [cardDetail(v),
-    downloaded ? "· downloaded" : (queued ? "· queued" : (v.view_count ? `· ${fmtViews(v.view_count)} views` : "")),
-  ].filter(Boolean).join(" ");
-  card.appendChild(el("div", { class: "card-body" }, [
-    el("h3", { class: "card-title" }, v.title), el("div", { class: "card-meta" }, meta),
-    downloaded ? el("button", {
-      type: "button", class: "card-again", "aria-label": `Download again: ${title}`,
-      title: "Fetch a fresh copy, replacing the file if it is still there", onclick: () => downloadAgain(v),
-    }, "Download again") : null,
-  ]));
+  const card = el("article", { "data-id": key }, [
+    el("div", { class: "thumb-wrap" }, [
+      v.thumbnail ? el("img", { src: v.thumbnail, alt: "", loading: "lazy" }) : null,
+      v.duration ? el("span", { class: "thumb-badge" }, fmtDuration(v.duration)) : null,
+      el("span", { class: "thumb-mark" }, [svgEl(ICONS.check)]),
+      el("span", { class: "dl-badge" }, [svgEl(ICONS.check, 12), "In library"]),
+    ]),
+    el("div", { class: "card-body" }, [
+      el("h3", { class: "card-title" }, v.title), el("div", { class: "card-meta" }),
+      el("button", {
+        type: "button", class: "card-again", "aria-label": `Download again: ${title}`,
+        title: "Fetch a fresh copy, replacing the file if it is still there",
+        onclick: (e) => { e.stopPropagation(); downloadAgain(v); },
+      }, "Download again"),
+    ]),
+  ]);
+  const activate = () => { if (card.dataset.status !== "downloaded") toggleCard(key); };
+  card.addEventListener("click", activate);
+  card.addEventListener("keydown", (e) => {
+    if (e.target !== card || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    activate();
+  });
+  paintCard(card, v);
   return card;
 }
 
+/** Everything about a card that depends on whether it's queued or downloaded.
+ *  Changes the card in place, so it keeps its image and keyboard focus. */
+function paintCard(card, v) {
+  const status = state.queuedKeys.has(itemKey(v)) ? "queued" : (v.downloaded ? "downloaded" : "new");
+  if (card.dataset.status === status) return;
+  const hadFocus = card.contains(document.activeElement);
+  const queued = status === "queued";
+  const locked = status === "downloaded";      // on disk: a click does nothing
+  card.dataset.status = status;
+  card.className = `video-card${queued ? " selected" : ""}${locked ? " downloaded" : ""}`;
+  card.setAttribute("aria-label",
+    `${{ queued: "Queued: ", downloaded: "Already downloaded: ", new: "Queue " }[status]}${v.title || v.video_id}`);
+  const button = locked ? {} : { role: "button", tabindex: "0", "aria-pressed": String(queued) };
+  for (const name of ["role", "tabindex", "aria-pressed"]) {
+    if (name in button) card.setAttribute(name, button[name]);
+    else card.removeAttribute(name);
+  }
+  card.querySelector(".dl-badge").hidden = !locked;
+  const again = card.querySelector(".card-again");
+  again.hidden = !locked;
+  const extra = { queued: "queued", downloaded: "downloaded",
+    new: v.view_count ? `${fmtViews(v.view_count)} views` : "" }[status];
+  card.querySelector(".card-meta").textContent = [cardDetail(v), extra].filter(Boolean).join(" · ");
+  if (hadFocus) (locked ? again : card).focus({ preventScroll: true });
+}
+
 function cardDetail(v) {
-  if (state.mode === "music") {
+  if (v.source === "music") {
     const what = v.music_mode === "track"
       ? (v.track ? `Track ${v.track}` : "Track")
       : (v.chapters ? `Album · ${plural(v.chapters, "track")}` : "Album");
     return [what, v.artist].filter(Boolean).join(" · ");
   }
-  if (state.mode === "web" && v.site) return [v.site, v.channel].filter(Boolean).join(" · ");
+  if (v.source === "web" && v.site) return [v.site, v.channel].filter(Boolean).join(" · ");
   return v.upload_date ? (v.date_approx ? "≈ " : "") + fmtDate(v.upload_date) : "";
 }
 
-function markCard(key, on) {
-  const card = byDataId(".video-card", key);
-  if (!card) return;
-  const v = state.videoByKey.get(key);
-  if (v && v.downloaded) {        // switches between the locked and queued looks
-    if (card.classList.contains("downloaded") !== on) return;
-    const hadFocus = card.contains(document.activeElement);
-    const fresh = renderCard(v);
-    card.replaceWith(fresh);
-    if (hadFocus) (fresh.querySelector(".card-again") || fresh).focus();
-    return;
+/** Work out which cards are queued: the queue itself, plus clicks it doesn't
+ *  reflect yet. Then bring the cards on screen up to date. */
+function syncCards() {
+  const keys = queuedKeys(state.queue);
+  for (const [key, on] of state.clicks) {
+    if (keys.has(key) === on) state.clicks.delete(key);
+    else if (on) keys.add(key);
+    else keys.delete(key);
   }
-  card.classList.toggle("selected", on);
-  card.setAttribute("aria-pressed", on ? "true" : "false");
+  state.queuedKeys = keys;
+  const cards = $("#video-grid").children;
+  state.videos.forEach((v, ix) => { if (cards[ix]) paintCard(cards[ix], v); });
+  updateSelectedCount();
+}
+
+/** Show cards as queued (or not) while `request` asks the server for it. */
+async function expectQueued(keys, on, request) {
+  for (const key of keys) state.clicks.set(key, on);
+  syncCards();
+  const settle = () => {
+    for (const key of keys) if (state.clicks.get(key) === on) state.clicks.delete(key);
+    syncCards();
+  };
+  try {
+    const result = await request();
+    setTimeout(settle, 1000);       // the queue's own event is about to arrive, if it hasn't
+    return result;
+  } catch (err) {
+    settle();
+    throw err;
+  }
 }
 
 function updateSelectedCount() {
@@ -786,54 +894,40 @@ const EXTRA_FIELDS = {
 
 function videoPayload(v) {
   const p = { video_id: v.video_id, url: v.url, title: v.title, thumbnail: v.thumbnail, duration: v.duration };
-  for (const k of EXTRA_FIELDS[state.mode] || []) if (v[k] != null) p[k] = v[k];
+  for (const k of EXTRA_FIELDS[v.source] || []) if (v[k] != null) p[k] = v[k];
   return p;
 }
 
-/** Queue videos with the current choices (optimistically marked). */
+/** Queue videos (all from one source) with the current choices. */
 async function queueVideos(videos, noun = "item", { force = false } = {}) {
-  for (const v of videos) { state.queuedKeys.add(itemKey(v)); markCard(itemKey(v), true); }
-  updateSelectedCount();
-  const r = await post("/api/queue/add", {
+  const r = await expectQueued(videos.map(itemKey), true, () => post("/api/queue/add", {
     videos: videos.map((v) => (force ? { ...videoPayload(v), force } : videoPayload(v))),
-    source: state.mode, quality: state.quality,
+    source: videos[0].source, quality: state.quality,
     sponsorblock: Array.from(state.sponsorblock), sponsorblock_mode: state.sbMode,
-  });
+  }));
   if (videos.length > 1) toast(`Queued ${plural(r.count || 0, noun)}.`);
-  else if (!r.count) {
-    toast("Not queued — it's already in the queue, or has no link Chive can download.", "notice");
-    state.queuedKeys = queuedKeys(state.queue);
-    markCard(itemKey(videos[0]), state.queuedKeys.has(itemKey(videos[0])));
-    updateSelectedCount();
-  }
+  else if (!r.count) toast("Not queued — it's already in the queue, or has no link Chive can download.", "notice");
   return r;
 }
 
 /** Queue something Chive already has (or once had) as a fresh download. */
 async function downloadAgain(v) {
-  try { await queueVideos([v], "item", { force: true }); } catch (err) {
-    state.queuedKeys.delete(itemKey(v));
-    markCard(itemKey(v), false);
-    toast(err.message, "error");
-  }
+  try { await queueVideos([v], "item", { force: true }); } catch (err) { toast(err.message, "error"); }
 }
 
-// Clicking a card queues it; clicking a queued (still waiting) card removes
-// it. Optimistic UI, reconciled by the SSE events.
+// Clicking a card queues it; clicking a queued (still waiting) card removes it.
 async function toggleCard(key) {
   const v = state.videoByKey.get(key);
   if (!v) return;
-  if (!state.queuedKeys.has(key)) {
-    try { await queueVideos([v]); } catch (err) { toast(err.message, "error"); }
-    return;
-  }
-  const qi = state.queue.find((q) => itemKey(q) === key && (q.status === "pending" || q.status === "paused"));
-  if (!qi) { toast("Already downloading or finished — can't unqueue.", "notice"); return; }
-  state.queuedKeys.delete(key);
-  markCard(key, false);
-  updateSelectedCount();
-  try { await post("/api/queue/remove", { id: qi.id }); } catch (err) { toast(err.message, "error"); }
+  try {
+    if (!state.queuedKeys.has(key)) { await queueVideos([v]); return; }
+    const qi = state.queue.find((q) => itemKey(q) === key && isWaiting(q));
+    if (!qi) { toast("Already downloading or finished — can't unqueue.", "notice"); return; }
+    await expectQueued([key], false, () => post("/api/queue/remove", { id: qi.id }));
+  } catch (err) { toast(err.message, "error"); }
 }
+
+const isWaiting = (q) => q.status === "pending" || q.status === "paused";
 
 async function selectPage() {
   if (state.mode === "podcast") return queueWholePodcast();
@@ -846,11 +940,10 @@ async function selectPage() {
 
 async function clearPageSelection() {
   const onPage = new Set(state.videos.map(itemKey));
-  const removable = state.queue.filter((q) => (q.status === "pending" || q.status === "paused") && onPage.has(itemKey(q)));
+  const removable = state.queue.filter((q) => isWaiting(q) && onPage.has(itemKey(q)));
   if (!removable.length) { toast("Nothing queued on this page to remove.", "notice"); return; }
-  for (const q of removable) { state.queuedKeys.delete(itemKey(q)); markCard(itemKey(q), false); }
-  updateSelectedCount();
-  await Promise.allSettled(removable.map((q) => post("/api/queue/remove", { id: q.id })));
+  await expectQueued(removable.map(itemKey), false,
+    () => Promise.allSettled(removable.map((q) => post("/api/queue/remove", { id: q.id }))));
 }
 
 // ---------- the queue ----------
@@ -869,7 +962,6 @@ function freshEmptyLine() {
 function renderQueueHeader() {
   $("#q-count").textContent = String(state.queue.length);
   $("#q-meta").textContent = state.queue.length === 1 ? "item" : "items";
-  state.queuedKeys = queuedKeys(state.queue);
   renderQueueStats();
   const empty = $("#queue-empty");
   if (!state.queue.length && empty.hidden) freshEmptyLine();
@@ -878,9 +970,31 @@ function renderQueueHeader() {
 
 function renderQueue() {
   const list = $("#queue-list");
-  list.querySelectorAll(".qitem").forEach((n) => n.remove());
-  for (const it of state.queue) list.appendChild(renderQItem(it));
+  keepRowFocus(() => {
+    const rows = new Map(Array.from(list.querySelectorAll(".qitem"), (n) => [n.dataset.id, n]));
+    syncChildren(list, [$("#queue-empty"), ...state.queue.map((it) => {
+      const row = rows.get(it.id);
+      return row ? updateRow(row, it) : renderQItem(it);
+    })]);
+  });
   renderQueueHeader();
+}
+
+/** Run `change` on the queue's rows without losing the keyboard focus: a row's
+ *  buttons are rebuilt when its status changes, and rows come and go. */
+function keepRowFocus(change) {
+  const button = document.activeElement && document.activeElement.closest("#queue-list .qitem button");
+  if (!button) { change(); return; }
+  const rows = () => Array.from(document.querySelectorAll("#queue-list .qitem"));
+  const row = button.closest(".qitem");
+  const ix = rows().indexOf(row);
+  change();
+  if (document.activeElement === button) return;
+  const left = rows();
+  const target = byDataId(".qitem", row.dataset.id) || left[Math.min(ix, left.length - 1)];
+  const next = target && (target.querySelector(`button[data-action="${button.dataset.action}"]:not(:disabled)`)
+    || target.querySelector("button:not(:disabled)"));
+  (next || $(".queue-controls button:not([hidden])")).focus({ preventScroll: true });
 }
 
 function renderQueueStats() {
@@ -909,8 +1023,8 @@ const STATUS_ICONS = {
   downloading: ICONS.download, completed: ICONS.check, failed: ICONS.alert, cancelled: ICONS.close,
 };
 
-function actionButton(title, icon, onclick, extra = {}) {
-  return el("button", { type: "button", title, "aria-label": title, onclick, ...extra }, svgEl(icon));
+function actionButton(action, title, icon, onclick, extra = {}) {
+  return el("button", { type: "button", "data-action": action, title, "aria-label": title, onclick, ...extra }, svgEl(icon));
 }
 
 function renderQItem(it) {
@@ -944,13 +1058,13 @@ function renderQItem(it) {
   const title = it.title || it.video_id;
   const actions = el("div", { class: "qactions" });
   const add = (cond, ...args) => { if (cond) actions.appendChild(actionButton(...args)); };
-  add(it.status === "downloading" || it.status === "pending", "Pause", ICONS.pause, () => itemAction("pause-item", it.id));
-  add(it.status === "paused", "Resume", ICONS.play, () => itemAction("resume-item", it.id));
-  add(it.status === "downloading", "Cancel download", ICONS.stop, () => itemAction("cancel", it.id), { class: "danger" });
-  add(it.status === "failed" || it.status === "cancelled", "Retry", ICONS.retry, () => itemAction("retry", it.id));
-  add(it.status === "completed", "Reveal in folder", ICONS.folder, () => itemAction("reveal", it.id));
-  add(it.status !== "pending", "View log", ICONS.log, () => openLog(it.id, title));
-  add(true, "Remove", ICONS.close, () => itemAction("remove", it.id), { disabled: it.status === "downloading" });
+  add(it.status === "downloading" || it.status === "pending", "pause", "Pause", ICONS.pause, () => itemAction("pause-item", it.id));
+  add(it.status === "paused", "resume", "Resume", ICONS.play, () => itemAction("resume-item", it.id));
+  add(it.status === "downloading", "cancel", "Cancel download", ICONS.stop, () => itemAction("cancel", it.id), { class: "danger" });
+  add(it.status === "failed" || it.status === "cancelled", "retry", "Retry", ICONS.retry, () => itemAction("retry", it.id));
+  add(it.status === "completed", "reveal", "Reveal in folder", ICONS.folder, () => itemAction("reveal", it.id));
+  add(it.status !== "pending", "log", "View log", ICONS.log, () => openLog(it.id, title));
+  add(true, "remove", "Remove", ICONS.close, () => itemAction("remove", it.id), { disabled: it.status === "downloading" });
   node.appendChild(actions);
   return node;
 }
@@ -961,12 +1075,21 @@ function setBar(bar, it) {
   bar.firstChild.style.width = indeterminate ? "100%" : `${Math.max(0, Math.min(100, it.progress || 0))}%`;
 }
 
-/** Update a row in place (the hot path for progress), or rebuild it when
- *  its status changed, since that restructures its chips and buttons. */
-function patchQItem(it, statusChanged) {
+function patchQItem(it) {
   const node = byDataId(".qitem", it.id);
   if (!node) { renderQueue(); return; }
-  if (statusChanged || node.dataset.status !== it.status) { node.replaceWith(renderQItem(it)); return; }
+  keepRowFocus(() => updateRow(node, it));
+}
+
+/** Update a row in place (the hot path for progress), or rebuild it when its
+ *  status changed, since that restructures its chips and buttons. Returns the
+ *  row to use. */
+function updateRow(node, it) {
+  if (node.dataset.status !== it.status) {
+    const fresh = renderQItem(it);
+    node.replaceWith(fresh);
+    return fresh;
+  }
   setBar(node.querySelector(".qprogress"), it);
   node.querySelector(".status-verb").textContent = statusText(it);
   const speed = node.querySelector(".qchip-speed");
@@ -975,6 +1098,7 @@ function patchQItem(it, statusChanged) {
   if (speed) { speed.textContent = it.speed || ""; speed.hidden = !it.speed; }
   if (eta) { eta.textContent = it.eta ? `eta ${it.eta}` : ""; eta.hidden = !it.eta; }
   if (pct) pct.textContent = `${(it.progress || 0).toFixed(1)}%`;
+  return node;
 }
 
 async function itemAction(action, id) {
@@ -989,9 +1113,13 @@ async function clearFinished() {
 }
 
 function setRunning(running) {
+  const start = $("#q-start");
+  const hold = $("#q-pause");
+  const hadFocus = [start, hold].includes(document.activeElement);
   state.running = running;
-  $("#q-start").hidden = running;
-  $("#q-pause").hidden = !running;
+  start.hidden = running;
+  hold.hidden = !running;
+  if (hadFocus) (running ? hold : start).focus({ preventScroll: true });
 }
 
 // ---------- live events (SSE) ----------
@@ -1028,28 +1156,29 @@ function announce(it) {
   }
 }
 
+/** Remember on the cards that these items are now (or no longer) on disk. */
+function setDownloaded(items, on) {
+  if (!items.length) return;
+  const keys = new Set(items.map(itemKey));
+  for (const v of [...state.videos, ...state.allVideos]) if (keys.has(itemKey(v))) v.downloaded = on;
+}
+
 function handleEvent(payload) {
   state.remainingBefore = queueStats(state.queue).remaining;
   const r = applyQueueEvent(state.queue, payload);
+  setDownloaded(newlyCompleted(state.queue, r.queue), true);
   state.queue = r.queue;
   updateTitle(state.queue);
-  if (r.redraw === "all") {
-    renderQueue();
-    renderGrid();
-  } else if (r.redraw === "item") {
-    patchQItem(r.item, r.statusChanged);
+  if (r.redraw === "item") {
+    patchQItem(r.item);
     renderQueueStats();
     if (r.statusChanged) {
-      state.queuedKeys = queuedKeys(state.queue);
-      markCard(itemKey(r.item), state.queuedKeys.has(itemKey(r.item)));
-      updateSelectedCount();
+      syncCards();
       announce(r.item);
     }
-  } else if (r.redraw === "removed") {
-    for (const id of r.ids) { const row = byDataId(".qitem", id); if (row) row.remove(); }
-    renderQueueHeader();
-    for (const v of state.videos) markCard(itemKey(v), state.queuedKeys.has(itemKey(v)));
-    updateSelectedCount();
+  } else if (r.redraw) {
+    renderQueue();
+    syncCards();
   }
   switch (payload.type) {
     case "snapshot":
@@ -1064,6 +1193,10 @@ function handleEvent(payload) {
       applySettingFields(payload);
       break;
     case "library":
+      if (payload.gone) {             // deleted there: it can be queued here again
+        setDownloaded([payload.gone], false);
+        syncCards();
+      }
       onLibraryChanged();
       break;
     case "notice":
@@ -1161,40 +1294,30 @@ function bindSource() {
   $("#mode-seg").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
   $("#ignore-shorts").addEventListener("change", (e) => {
     state.ignoreShorts = e.target.checked;
-    if (state.channelUrl) loadPage();
+    if (state.wanted.url) load({ page: state.wanted.page });
   });
-  $("#prev-page").addEventListener("click", () => { if (state.page > 1) { state.page--; loadCurrent(); } });
-  $("#next-page").addEventListener("click", () => { state.page++; loadCurrent(); });
+  $("#prev-page").addEventListener("click", () => load({ page: Math.max(1, state.wanted.page - 1) }));
+  $("#next-page").addEventListener("click", () => load({ page: state.wanted.page + 1 }));
+  $("#list-more").addEventListener("click", () => { if (state.listMore) state.listMore(); });
   $("#select-page").addEventListener("click", selectPage);
   $("#clear-selection").addEventListener("click", clearPageSelection);
 
   // Title search (debounced) — whole channel for YouTube, the feed for podcasts.
-  let filterTimer = null;
-  $("#grid-filter").addEventListener("input", (e) => {
-    state.filter = e.target.value;
+  $("#grid-filter").addEventListener("input", () => {
     clearTimeout(filterTimer);
-    filterTimer = setTimeout(() => { state.page = 1; loadCurrent(); }, 350);
+    filterTimer = setTimeout(load, 350);
   });
-  $("#sort-select").addEventListener("change", (e) => { state.sort = e.target.value; state.page = 1; loadPage(); });
+  $("#sort-select").addEventListener("change", (e) => load({ sort: e.target.value }));
   $("#toggle-filters").addEventListener("click", (e) => {
     const adv = $("#advanced-filters");
     adv.hidden = !adv.hidden;
     e.currentTarget.classList.toggle("active", !adv.hidden);
     e.currentTarget.setAttribute("aria-expanded", String(!adv.hidden));
   });
-  const FILTER_INPUTS = { durationMin: "#f-dur-min", durationMax: "#f-dur-max", viewsMin: "#f-views-min",
-    viewsMax: "#f-views-max", dateFrom: "#f-date-from", dateTo: "#f-date-to" };
-  $("#apply-filters").addEventListener("click", () => {
-    for (const [key, sel] of Object.entries(FILTER_INPUTS)) state.filters[key] = $(sel).value.trim();
-    state.page = 1;
-    loadPage();
-  });
-  $("#reset-filters").addEventListener("click", () => {
-    for (const sel of Object.values(FILTER_INPUTS)) $(sel).value = "";
-    state.filters = { ...EMPTY_FILTERS };
-    state.page = 1;
-    loadPage();
-  });
+  $("#apply-filters").addEventListener("click", () => load({
+    filters: Object.fromEntries(Object.entries(FILTER_INPUTS).map(([key, sel]) => [key, $(sel).value.trim()])),
+  }));
+  $("#reset-filters").addEventListener("click", () => load({ filters: { ...EMPTY_FILTERS } }));
 }
 
 function bindSettings() {
@@ -1241,9 +1364,8 @@ function bindSettings() {
 
 function bindFollows() {
   $("#follow-btn").addEventListener("click", () => {
-    if (!state.podcast) return;
-    const on = state.follows.some((f) => f.feed_url === state.podcast.feed_url);
-    setFollow(state.podcast, !on);
+    const show = state.view.podcast;
+    if (show) setFollow(show, !state.follows.some((f) => f.feed_url === show.feed_url));
   });
   $("#sync-all").addEventListener("click", () => syncFollows());
   $("#opml-file").addEventListener("change", (e) => {

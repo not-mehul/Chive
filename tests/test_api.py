@@ -230,6 +230,12 @@ class QueueEndpointTests(ApiTestCase):
             r.close()
 
 
+    def test_a_client_that_leaves_early_leaves_no_listener(self):
+        before = len(self.m._listeners)
+        self.client.get("/api/events", buffered=False).close()          # never reads the stream
+        self.assertEqual(len(self.m._listeners), before)
+
+
 class SettingsEndpointTests(ApiTestCase):
     def test_get_includes_catalogues(self):
         s = self.client.get("/api/settings").get_json()

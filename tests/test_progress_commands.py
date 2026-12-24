@@ -189,6 +189,7 @@ class CommandTests(unittest.TestCase):
     def test_audio_preset(self):
         cmd = commands.build_command(make_item(quality="mp3"), self.s)
         self.assertEqual(cmd[cmd.index("--audio-format") + 1], "mp3")
+        self.assertEqual(cmd[cmd.index("--audio-quality") + 1], "192K")         # what the hint promises
         self.assertNotIn("--merge-output-format", cmd)
         self.assertNotIn("--embed-chapters", cmd)
 

@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-STATIC_DIR = ROOT / "static"
+_PACKAGED_STATIC = Path(__file__).resolve().parent / "static"      # once installed with pip
+STATIC_DIR = _PACKAGED_STATIC if _PACKAGED_STATIC.is_dir() else ROOT / "static"
 RUNNER_PATH = Path(__file__).resolve().parent / "ytdlp_runner.py"
 
 IS_WINDOWS = os.name == "nt"
@@ -132,10 +133,11 @@ QUALITY_PRESETS: dict[str, dict[str, Any]] = {
     },
     "mp3": {
         "label": "MP3",
-        "hint": "MP3 audio, 192kbps default. Requires ffmpeg transcoding.",
+        "hint": "MP3 audio, 192 kbps. Requires ffmpeg transcoding.",
         "format": "ba/b",
         "audio_only": True,
         "audio_format": "mp3",
+        "audio_quality": "192K",        # yt-dlp's own default is a lower, variable rate
     },
 }
 DEFAULT_QUALITY = "1080p"
@@ -167,7 +169,8 @@ WEB_DIR = "Web"
 
 # Podcast auto-sync choices, in hours (0 = off).
 PODCAST_SYNC_CHOICES = (0, 1, 6, 12, 24)
-RESOLVE_LIMIT = 300         # entries listed for a music/web URL
+RESOLVE_LIMIT = 300         # entries listed for a music/web URL…
+RESOLVE_MAX = 2000          # …and after "List more"
 
 # yt-dlp's accepted --cookies-from-browser values, offered as a closed list.
 COOKIE_BROWSERS = (

@@ -33,9 +33,11 @@ def _thumb(e: dict[str, Any]) -> str | None:
 
 
 def _year(e: dict[str, Any]) -> str | None:
+    """The release year if the site gives one. Not the upload year: albums are
+    often uploaded decades later, and no tag is better than a wrong one."""
     if e.get("release_year"):
         return str(e["release_year"])
-    d = e.get("release_date") or e.get("upload_date") or ""
+    d = e.get("release_date") or ""
     return d[:4] if len(d) >= 4 else None
 
 
@@ -62,8 +64,9 @@ def _playlist_album(entries: list[dict[str, Any]]) -> tuple[str, str]:
     return artist or "Unknown Artist", album
 
 
-def resolve(text: str, cookies: Sequence[str] = ()) -> dict[str, Any]:
-    """Cards for a music URL or search text. Raises ValueError/RuntimeError."""
+def resolve(text: str, cookies: Sequence[str] = (), limit: int = config.RESOLVE_LIMIT) -> dict[str, Any]:
+    """Cards for a music URL (its first `limit` entries) or search text.
+    Raises ValueError/RuntimeError."""
     text = (text or "").strip()
     if not text:
         raise ValueError("Paste an album or playlist URL, or type an album to search")
@@ -79,11 +82,12 @@ def resolve(text: str, cookies: Sequence[str] = ()) -> dict[str, Any]:
 
     entries = ytdlp.run_json_lines(
         ["--flat-playlist", "--dump-json", "--no-warnings", "--ignore-no-formats-error",
-         "--playlist-items", f"1:{config.RESOLVE_LIMIT}", *cookies, "--", text],
+         "--playlist-items", f"1:{limit + 1}", *cookies, "--", text],
         timeout=config.SCRAPE_TIMEOUT, what="music lookup")
     entries = [e for e in entries if e.get("id")]
     if not entries:
         raise RuntimeError("nothing playable found at that URL")
+    capped, entries = len(entries) > limit, entries[:limit]
     is_playlist = len(entries) > 1 or entries[0].get("_type") == "url" or entries[0].get("playlist_title")
     if not is_playlist:
         return {"kind": "single", "videos": [_album_card(entries[0])]}
@@ -100,7 +104,7 @@ def resolve(text: str, cookies: Sequence[str] = ()) -> dict[str, Any]:
             "artist": track_artist, "album": album, "album_artist": artist, "year": _year(e),
             "track": e.get("playlist_index") or i, "track_total": total, "music_mode": "track",
         })
-    return {"kind": "playlist", "album": album, "artist": artist, "videos": cards}
+    return {"kind": "playlist", "album": album, "artist": artist, "videos": cards, "capped": capped}
 
 
 def _text(v: Any, limit: int = 300) -> str | None:

@@ -47,3 +47,16 @@ export function fmtClock(seconds) {
 export function safeFileName(title, fallback = "log") {
   return (title || fallback).replace(/[^\w.-]+/g, "_").slice(0, 60) || fallback;
 }
+
+/** The YouTube filters in use, as [{ key, label }] for the removable tags. */
+export function activeFilters(f) {
+  const labels = {
+    durationMin: (v) => `At least ${fmtDuration(Number(v))} long`,
+    durationMax: (v) => `At most ${fmtDuration(Number(v))} long`,
+    viewsMin: (v) => `At least ${fmtViews(Number(v))} views`,
+    viewsMax: (v) => `At most ${fmtViews(Number(v))} views`,
+    dateFrom: (v) => `Uploaded since ${v}`,
+    dateTo: (v) => `Uploaded until ${v}`,
+  };
+  return Object.keys(labels).filter((key) => f[key]).map((key) => ({ key, label: labels[key](f[key]) }));
+}

@@ -50,6 +50,14 @@ export function byDataId(selector, id) {
   return document.querySelector(`${selector}[data-id="${CSS.escape(String(id))}"]`);
 }
 
+/** Make `parent`'s children exactly `nodes`. Nodes that stay are left alone, so
+ *  they keep their focus, scroll position and loaded images. */
+export function syncChildren(parent, nodes) {
+  const keep = new Set(nodes);
+  for (const n of Array.from(parent.children)) if (!keep.has(n)) n.remove();
+  nodes.forEach((n, ix) => { if (parent.children[ix] !== n) parent.insertBefore(n, parent.children[ix] || null); });
+}
+
 let toastTimer = null;
 export function toast(msg, kind = "") {
   const existing = $(".toast");

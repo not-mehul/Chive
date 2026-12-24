@@ -360,6 +360,58 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual((it["status"], it["message"]), ("failed", "yt-dlp not found on PATH"))
 
 
+class RaceTests(unittest.TestCase):
+    """Clicks that land in the moment an item starts or finishes."""
+
+    def setUp(self):
+        self.m = make_manager()
+        (self.it,) = self.m.add(_videos("a"), "1080p", [])
+        self.out = support.tmpdir() / "v.mp4"
+        self.ran = []
+
+        def build(item):
+            self.ran.append(item.id)
+            return fake_command("ok", str(self.out))
+        self.m.build_command = build
+        self.m._running = True
+        with self.m._lock:
+            self.claimed = self.m._next_item()          # picked, but not started yet
+
+    def test_removed_just_before_it_starts(self):
+        self.assertTrue(self.m.remove(self.it.id))
+        self.m._process(self.claimed)
+        self.assertEqual((self.ran, self.m.snapshot(), self.m._dispatched), ([], [], set()))
+
+    def test_paused_just_before_it_starts(self):
+        self.assertTrue(self.m.pause_item(self.it.id))
+        self.m._process(self.claimed)
+        self.assertEqual((self.ran, status_of(self.m, self.it.id)), ([], "paused"))
+        self.m.resume_item(self.it.id)
+        with self.m._lock:
+            self.assertIs(self.m._next_item(), self.it)           # its slot was given back
+
+    def test_paused_while_launching(self):
+        def build(item):
+            self.assertTrue(self.m.pause_item(item.id))
+            return fake_command("hang")
+        self.m.build_command = build
+        self.m._process(self.claimed)
+        self.assertEqual(status_of(self.m, self.it.id), "paused")
+
+    def test_paused_just_as_it_finishes(self):
+        consume = self.m._consume_output
+
+        def finish_then_pause(item, proc, cmd):
+            outcome = consume(item, proc, cmd)
+            proc.wait()
+            self.m.pause_item(item.id)
+            return outcome
+        with mock.patch.object(self.m, "_consume_output", side_effect=finish_then_pause):
+            self.m._process(self.claimed)
+        self.assertEqual(status_of(self.m, self.it.id), "completed")
+        self.assertEqual(self.m._pausing, set())
+
+
 class ShutdownTests(unittest.TestCase):
     def test_shutdown_stops_downloads_and_leaves_them_resumable(self):
         m = make_manager(start_dispatcher=True)

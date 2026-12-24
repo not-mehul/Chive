@@ -51,9 +51,15 @@ export function applyQueueEvent(queue, payload) {
   }
 }
 
-/** Video ids currently in the queue (pending, downloading or paused). */
+/** Keys of the items currently in the queue (pending, downloading or paused). */
 export function queuedKeys(queue) {
   return new Set(queue.filter((i) => ACTIVE.has(i.status)).map(itemKey));
+}
+
+/** Items that finished between two versions of the queue. */
+export function newlyCompleted(before, after) {
+  const was = new Map(before.map((i) => [i.id, i.status]));
+  return after.filter((i) => i.status === "completed" && ACTIVE.has(was.get(i.id)));
 }
 
 /** What makes a card or queue item the same as another (the server's rule):

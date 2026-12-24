@@ -83,11 +83,20 @@ class ScrapeTests(unittest.TestCase):
     def test_sorts(self):
         first = lambda sort: youtube.scrape_channel(
             "http://chan", 1, 50, ignore_shorts=True, sort=sort)["videos"][0]["video_id"]
-        self.assertEqual(first("oldest"), "v119")
+        self.assertEqual(first("oldest"), "v108")       # the last listed of those from January
         self.assertEqual(first("longest"), "v119")
         self.assertEqual(first("shortest"), "v1")
         self.assertEqual(first("most_viewed"), "v1")
         self.assertEqual(first("least_viewed"), "v119")
+
+    def test_oldest_goes_by_date_across_a_channels_tabs(self):
+        video = lambda vid, date: {"video_id": vid, "upload_date": date}
+        listed = [video("new", "20240101"), video("undated", None), video("old", "20200101"),     # Videos,
+                  video("stream", "20230101"), video("old stream", "20210101")]                   # then Live
+        self.assertEqual([v["video_id"] for v in youtube.sort_videos(listed, "oldest")],
+                         ["old", "undated", "old stream", "stream", "new"])
+        undated = [video(str(i), None) for i in range(3)]
+        self.assertEqual([v["video_id"] for v in youtube.sort_videos(undated, "oldest")], ["2", "1", "0"])
 
     def test_page_clamped_when_filter_shrinks_results(self):
         page = youtube.scrape_channel("http://chan", 9, 50, filters={"query": "title 11"})

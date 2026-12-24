@@ -34,18 +34,20 @@ def _card(e: dict[str, Any], page_url: str, single: bool) -> dict[str, Any]:
     }
 
 
-def resolve(text: str, cookies: Sequence[str] = ()) -> dict[str, Any]:
-    """Cards for any supported URL. Raises ValueError/RuntimeError."""
+def resolve(text: str, cookies: Sequence[str] = (), limit: int = config.RESOLVE_LIMIT) -> dict[str, Any]:
+    """Cards for any supported URL (a list's first `limit` entries). Raises
+    ValueError/RuntimeError."""
     url = require_url(text)
     entries = ytdlp.run_json_lines(
         ["--flat-playlist", "--dump-json", "--no-warnings", "--ignore-no-formats-error",
-         "--playlist-items", f"1:{config.RESOLVE_LIMIT}", *cookies, "--", url],
+         "--playlist-items", f"1:{limit + 1}", *cookies, "--", url],
         timeout=config.SCRAPE_TIMEOUT, what="lookup")
     entries = [e for e in entries if e.get("id") is not None]
     if not entries:
         raise RuntimeError("yt-dlp found nothing to download at that URL")
+    capped, entries = len(entries) > limit, entries[:limit]
     single = len(entries) == 1 and entries[0].get("_type") != "url"
     videos = [_card(e, url, single) for e in entries if (e.get("url") or e.get("webpage_url") or single)]
     title = entries[0].get("playlist_title") or (videos[0]["title"] if single else None)
     return {"kind": "single" if single else "playlist", "title": title,
-            "site": videos[0].get("site") if videos else None, "videos": videos}
+            "site": videos[0].get("site") if videos else None, "videos": videos, "capped": capped}

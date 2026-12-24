@@ -74,5 +74,29 @@ class SignalTests(unittest.TestCase):
         self._stop_with(signal.SIGTERM)
 
 
+class StartTests(unittest.TestCase):
+    def test_a_port_in_use_is_explained_and_nothing_is_touched(self):
+        d = support.tmpdir()
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen()
+            port = busy.getsockname()[1]
+            r = subprocess.run([sys.executable, "server.py"], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                               env={**os.environ, "CHIVE_PORT": str(port), "CHIVE_STATE_DIR": str(d / "state"),
+                                    "CHIVE_DOWNLOAD_DIR": str(d / "dl")})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("CHIVE_PORT", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertFalse((d / "state").exists())      # it could belong to the Chive that is running
+
+    def test_every_static_folder_is_packaged(self):
+        text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        for path in (ROOT / "static").rglob("*"):
+            if path.is_dir():
+                self.assertIn('"chive.' + ".".join(path.relative_to(ROOT).parts) + '"', text)
+            else:
+                self.assertIn(f'"*{path.suffix}"', text)
+
+
 if __name__ == "__main__":
     unittest.main()

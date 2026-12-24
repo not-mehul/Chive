@@ -48,6 +48,11 @@ jobs:
       - name: Unit + integration tests
         # Integration tests download from a local HTTP server — no internet needed.
         run: python -W error::ResourceWarning -m unittest discover -s tests -v
+      - name: Installs as a package
+        run: |
+          pip install --no-deps .
+          cd "$RUNNER_TEMP" && python -I -c "from chive.config import STATIC_DIR as s; print(s); assert 'site-packages' in str(s) and (s / 'js/app.js').is_file()"
+        shell: bash
 
   javascript:
     name: javascript

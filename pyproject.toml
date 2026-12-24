@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "chive"
 dynamic = ["version"]
@@ -11,6 +15,20 @@ dependencies = [
     "deno>=2.3.0; (sys_platform == 'win32' and platform_machine == 'AMD64') or sys_platform == 'darwin' or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64'))",
     "waitress>=3.0.0",
 ]
+
+[project.scripts]
+chive = "chive.__main__:main"
+
+[tool.setuptools]
+# The page lives in static/ and is installed inside the package.
+packages = ["chive", "chive.static", "chive.static.fonts", "chive.static.js"]
+package-dir = { "chive.static" = "static" }
+
+[tool.setuptools.package-data]
+"*" = ["*.css", "*.html", "*.js", "*.svg", "*.txt", "*.woff2"]
+
+[tool.setuptools.dynamic]
+version = { attr = "chive.__version__" }
 
 [tool.ruff]
 line-length = 110

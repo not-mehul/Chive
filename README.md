@@ -3,7 +3,7 @@
 **ar·chive** — snip the fluff, keep the good stuff.
 
 ![CI](https://github.com/not-mehul/ytarchive/actions/workflows/ci.yml/badge.svg)
-![version](https://img.shields.io/badge/version-1.2.0-84c95c)
+![version](https://img.shields.io/badge/version-1.3.0-84c95c)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 A local web app for archiving **YouTube, podcasts, music and almost any video
@@ -15,7 +15,7 @@ talks to Chive (plus thumbnail/artwork images from the sites you archive).
 Built as a three-tier system:
 
 - **Frontend** — a single-page UI in `static/` (HTML + CSS + JS, no build step).
-- **Bridge** — a Python/Flask server in `server.py` (served by waitress) that
+- **Bridge** — a Python/Flask server in `chive/` (served by waitress) that
   talks to the UI and drives `yt-dlp`.
 - **Engine** — local `yt-dlp` + `ffmpeg` installations on your `PATH`.
 
@@ -103,6 +103,9 @@ python3 server.py
 ```
 
 Then open <http://127.0.0.1:8765>.
+
+Or install it as a command: `pip install .` (or `pipx install .`) in this
+folder, then run `chive`.
 
 ### Configuration
 
@@ -294,8 +297,9 @@ do that on a network you trust.
 
 ```
 .
-├── server.py               # entry point: python server.py
+├── server.py               # python server.py: runs chive/__main__.py
 ├── chive/                  # the bridge
+│   ├── __main__.py         #   starts the server (also the `chive` command)
 │   ├── config.py           #   environment, paths, constants
 │   ├── settings.py         #   persisted preferences (validated)
 │   ├── models.py           #   the queue item
@@ -337,7 +341,7 @@ ruff check .                                  # lint
 python -m unittest discover -s tests          # Python: unit + integration
 npm test                                      # JS: pure modules (Node ≥ 20)
 npm install && npx playwright install chromium
-npm run test:e2e                              # browser end-to-end smoke test
+npm run test:e2e                              # browser: end-to-end and UI state
 ```
 
 Everything runs offline: yt-dlp is mocked or scripted for unit tests, and the
