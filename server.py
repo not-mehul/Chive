@@ -34,6 +34,24 @@ def _banner(host: str, port: int) -> None:
     print()
 
 
+def _exit_on_signals() -> None:
+    """Shut down cleanly when asked to stop or when the terminal closes. Closing
+    one can send SIGHUP twice, so later signals must not interrupt the first."""
+    if config.IS_WINDOWS:
+        return
+    signals = [signal.SIGTERM]
+    if signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:     # respect nohup
+        signals.append(signal.SIGHUP)
+
+    def stop(*_):
+        for sig in signals:
+            signal.signal(sig, signal.SIG_IGN)
+        sys.exit(0)
+
+    for sig in signals:
+        signal.signal(sig, stop)
+
+
 def main() -> None:
     host = config.env("HOST") or "127.0.0.1"
     try:
@@ -50,8 +68,7 @@ def main() -> None:
     # group, so they don't receive the console's Ctrl+C and would otherwise
     # outlive the server.
     atexit.register(manager.shutdown)
-    if not config.IS_WINDOWS:
-        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    _exit_on_signals()
 
     try:
         try:
@@ -66,9 +83,8 @@ def main() -> None:
         # its lifetime, so allow headroom for several tabs plus requests.
         serve(app, host=host, port=port, threads=16, channel_timeout=300, ident="Chive")
     except KeyboardInterrupt:
-        pass
-    finally:
         print("\nStopping downloads…")
+    finally:
         manager.shutdown()
 
 

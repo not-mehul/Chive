@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -16,6 +17,21 @@ from pathlib import Path
 from typing import Any
 
 from .config import IS_WINDOWS
+
+_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:.")     # 2+ letters: not "C:\\…"
+
+
+def is_web_url(url: Any) -> bool:
+    """A plain http(s) address."""
+    return is_download_link(url) and url.lower().startswith(("http://", "https://"))
+
+
+def is_download_link(url: Any) -> bool:
+    """Something yt-dlp may be asked to download: an address with a scheme.
+    (Some extractors use their own, like "kaltura:…", so not only http.) Local
+    files are refused, and so is anything that isn't an address at all."""
+    return (isinstance(url, str) and bool(_SCHEME_RE.match(url))
+            and not url.lower().startswith("file:") and "\x00" not in url)
 
 
 class TTLCache:
@@ -124,14 +140,48 @@ def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
-def load_json(path: Path) -> dict[str, Any]:
-    """A JSON object from `path`, or {} if it is missing or unreadable."""
+def _read_json(path: Path) -> dict[str, Any] | None:
     try:
         with path.open("r", encoding="utf-8") as fh:
             data = json.load(fh)
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):       # ValueError: bad JSON or bad UTF-8
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def load_json(path: Path) -> dict[str, Any]:
+    """A JSON object from `path`, or {} if it is missing or unreadable."""
+    return _read_json(path) or {}
+
+
+def load_json_safely(path: Path) -> tuple[dict[str, Any], str | None]:
+    """Load a file Chive will later overwrite, without ever losing it.
+
+    A readable file is copied to `<name>.bak`. An unreadable one is set aside
+    as `<name>.damaged-<time>` and the backup is used instead. Returns the data
+    and, when something was wrong, a message for the user."""
+    backup = path.with_name(path.name + ".bak")
+    if not path.exists():
+        return {}, None
+    data = _read_json(path)
+    if data is not None:
+        try:
+            shutil.copy2(path, backup)
+        except OSError as exc:
+            print(f"[chive] could not back up {path.name}: {exc}", file=sys.stderr)
+        return data, None
+    aside = path.with_name(f"{path.name}.damaged-{time.strftime('%Y%m%d-%H%M%S')}")
+    try:
+        os.replace(path, aside)
+        kept = f"The damaged file was kept as {aside}."
+    except OSError as exc:
+        kept = f"It could not be set aside ({exc})."
+    restored = _read_json(backup)
+    outcome = ("Chive restored its last backup, so recent changes may be missing."
+               if restored is not None else "There was no backup, so Chive started fresh.")
+    message = f"{path.name} could not be read. {outcome} {kept}"
+    print(f"[chive] {message}", file=sys.stderr)
+    return restored or {}, message
 
 
 def reveal_path(target: Path) -> None:

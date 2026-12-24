@@ -3,7 +3,7 @@
 **ar·chive** — snip the fluff, keep the good stuff.
 
 ![CI](https://github.com/not-mehul/ytarchive/actions/workflows/ci.yml/badge.svg)
-![version](https://img.shields.io/badge/version-1.1.0-84c95c)
+![version](https://img.shields.io/badge/version-1.1.1-84c95c)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 A local web app for archiving **YouTube, podcasts, music and almost any video
@@ -25,7 +25,8 @@ Everything routes through `http://127.0.0.1:8765`.
 
 - **YouTube** — scrape a channel/playlist or search by name/`@handle`; click a
   thumbnail to queue; filter & sort the whole channel; SponsorBlock remove/mark;
-  subtitles; quality presets; already-downloaded videos are grayed out.
+  subtitles; quality presets; already-downloaded videos are grayed out (with a
+  **Download again** button).
 - **Podcasts** — search shows, browse episodes, queue one or the whole feed.
   Episodes get real tags (show, host, date, artwork). **Follow** shows to keep
   them archived (auto-check every few hours, or on demand), **import/export
@@ -182,8 +183,9 @@ machinery. Already-downloaded episodes are grayed out, just like videos.
   host (artist), release date, genre *Podcast*, and the artwork.
 - **Follow** a show (button above the episode grid) to keep it archived:
   *Check for new* queues every episode published since you followed it that
-  isn't already downloaded. Set *Settings → Podcasts · auto-check* to do that
-  every 1–24 hours (the queue starts by itself when something new turns up).
+  isn't already downloaded, once — episodes you delete stay deleted. Set
+  *Settings → Podcasts · auto-check* to do that every 1–24 hours (the queue
+  starts by itself when something new turns up).
 - **OPML** — import your subscriptions from another podcast app, or export
   the shows you follow.
 - **Local feeds** — every archived show gets an RSS feed at
@@ -337,7 +339,8 @@ all of it on Linux and Windows.
   public interface — see *Security*.
 - Queue, settings, and recent channels persist to
   `~/.chive/state.json` (override with `CHIVE_STATE_DIR`; a pre-existing
-  `~/.ytarchive` is honored for backward compatibility).
+  `~/.ytarchive` is honored for backward compatibility). Each start keeps a
+  `.bak` copy; a damaged file is set aside, never overwritten.
 - Downloads default to `~/Downloads/Chive` — outside the app folder, so
   updating or deleting the app can't take your library with it. An existing,
   non-empty `downloads/` folder from an earlier version keeps being used.

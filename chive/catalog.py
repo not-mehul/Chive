@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .library import POD_TAG_RE, VIDEO_ID_RE
-from .util import TTLCache, atomic_write_json, load_json
+from .util import TTLCache, atomic_write_json, load_json_safely
 
 VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".m4v", ".mov", ".avi"}
 AUDIO_EXTS = {".mp3", ".m4a", ".m4b", ".opus", ".ogg", ".flac", ".wav", ".aac"}
@@ -88,7 +88,8 @@ class LibraryIndex:
     def __init__(self, path: Path) -> None:
         self.path = path
         self._lock = threading.Lock()
-        raw = load_json(path).get("entries")
+        data, self.warning = load_json_safely(path)
+        raw = data.get("entries")
         self._entries: dict[str, dict[str, Any]] = raw if isinstance(raw, dict) else {}
 
     def _save(self) -> None:
@@ -125,9 +126,12 @@ class LibraryIndex:
             e = self._entries.get(rel)
             return dict(e) if e else None
 
-    def ids(self) -> set[str]:
+    def ids(self, root: Path) -> set[str]:
+        """Ids of recorded files that are still there, inside `root`. (Paths are
+        relative, so entries from an earlier download folder don't count.)"""
         with self._lock:
-            return {e["video_id"] for e in self._entries.values() if e.get("video_id")}
+            entries = [(rel, e["video_id"]) for rel, e in self._entries.items() if e.get("video_id")]
+        return {vid for rel, vid in entries if (root / rel).is_file()}
 
     def snapshot(self) -> dict[str, dict[str, Any]]:
         with self._lock:

@@ -4,6 +4,7 @@ a local HTTP server. Skipped when the yt_dlp module isn't installed."""
 import json
 import subprocess
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import support
@@ -33,7 +34,7 @@ class RunnerIntegrationTests(unittest.TestCase):
         # Patch *before* queueing: once the queue is running, the dispatcher
         # may start the new item immediately.
         with mock.patch.object(self.m, "build_command",
-                               side_effect=lambda i: real(i)[:-1] + list(extra) + [i.url]):
+                               side_effect=lambda i: real(i)[:-2] + list(extra) + ["--", i.url]):
             (it,) = self.m.add([{"video_id": vid, "url": url or self.url, "title": title,
                                  "collection": "Show"}], None, [], source="podcast")
             self.m.start()
@@ -69,6 +70,28 @@ class RunnerIntegrationTests(unittest.TestCase):
         again = self._download("g-3", "B", extra=extra)
         self.assertEqual((again["status"], again["message"]),
                          ("completed", "Skipped — already in archive"))
+
+    def test_download_again_replaces_the_file(self):
+        first = self._download("again", "Again")
+        path = Path(first["output_file"])
+        path.write_bytes(b"old")
+        (it,) = self.m.add([{"video_id": "again", "url": self.url, "title": "Again",
+                             "collection": "Show", "force": True}], None, [], source="podcast")
+        wait_for(lambda: status_of(self.m, it.id) in ("completed", "failed"), timeout=60)
+        self.assertEqual(self.m.item(it.id)["message"], "Saved")
+        self.assertEqual(path.stat().st_size, 256 * 1024)
+
+    def test_an_address_is_never_read_as_an_option(self):
+        # Past the queue's own check, so this exercises the `--` alone.
+        marker = support.tmpdir() / "ran"
+        (it,) = self.m.add([{"video_id": "opt", "url": self.url, "title": "Opt",
+                             "collection": "Show"}], None, [], source="podcast")
+        self.m._items[it.id].url = f"--print-to-file=x {marker}"
+        self.m.start()
+        wait_for(lambda: status_of(self.m, it.id) in ("completed", "failed"), timeout=60)
+        self.assertEqual(status_of(self.m, it.id), "failed")
+        self.assertFalse(any("no such option" in ln or "Usage" in ln for ln in self.m.get_log(it.id)))
+        self.assertTrue(any("is not a valid URL" in ln for ln in self.m.get_log(it.id)))
 
     def test_shutdown_then_resume_from_partial_file(self):
         self.media.delay = 0.05

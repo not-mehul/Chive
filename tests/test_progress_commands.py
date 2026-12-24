@@ -150,7 +150,19 @@ class CommandTests(unittest.TestCase):
             cmd = commands.build_command(it, self.s)
             self.assertIn("--print", cmd)
             self.assertIn("--no-quiet", cmd)
-            self.assertEqual(cmd[-1], it.url)
+            self.assertEqual(cmd[-2:], ["--", it.url])
+
+    def test_every_source_ends_the_options_before_the_address(self):
+        for source in ("youtube", "web", "music", "podcast"):
+            cmd = commands.build_command(make_item(source=source, collection="C"), self.s)
+            self.assertEqual(cmd[-2:], ["--", make_item().url], source)
+
+    def test_download_again_ignores_the_archive_and_overwrites(self):
+        self.s.update({"use_archive": True})
+        self.assertIn("--download-archive", commands.build_command(make_item(), self.s))
+        cmd = commands.build_command(make_item(extra={"force": True}), self.s)
+        self.assertNotIn("--download-archive", cmd)
+        self.assertIn("--force-overwrites", cmd)
 
     def test_subtitles_video_only(self):
         self.s.update({"subtitles": True, "subtitle_auto": True})

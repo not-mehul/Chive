@@ -3,6 +3,28 @@
 All notable changes to Chive are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] — 2026-12-24
+
+### Security
+- Links from podcast feeds, sites and saved state are checked before they
+  reach yt-dlp. Updating is recommended for everyone.
+
+### Added
+- **Download again** on anything marked "In library".
+
+### Fixed
+- Following a podcast no longer brings back episodes you deleted or removed.
+- One broken feed no longer stops the other followed shows from being checked.
+- "In library" only counts files that are really in the current download
+  folder (or, when it is in use, listed in the download archive).
+- When disk space runs out the queue goes on hold instead of failing every
+  waiting item.
+- A damaged `state.json` or library index is set aside and the last backup is
+  restored, with a message, instead of being silently replaced.
+- Closing the terminal stops running downloads (macOS, Linux).
+- An unexpected error fails the item instead of leaving it "downloading" and
+  blocking the queue.
+
 ## [1.1.0] — 2026-10-22
 
 ### Added

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import config
+from .util import is_download_link
 
 STATUSES = ("pending", "downloading", "paused", "completed", "failed", "cancelled")
 FINISHED_STATUSES = frozenset({"completed", "failed", "cancelled"})
@@ -55,6 +56,8 @@ class QueueItem:
     def from_dict(cls, raw: dict[str, Any], default_quality: str) -> QueueItem:
         """Rebuild an item from persisted state, validating every field.
         Raises KeyError/TypeError/ValueError for an unusable record."""
+        if not is_download_link(raw["url"]):
+            raise ValueError("not a downloadable link")
         source = raw.get("source") if raw.get("source") in SOURCES else "youtube"
         mode = raw.get("sponsorblock_mode")
         status = raw.get("status")

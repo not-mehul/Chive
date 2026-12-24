@@ -297,12 +297,25 @@ async function checkHealth() {
   read.textContent = h.disk_free != null
     ? `${fmtBytes(h.disk_free)} free${h.disk_total ? " / " + fmtBytes(h.disk_total) : ""}` : "";
   read.classList.toggle("low", !!h.disk_low);
+  showStateWarning(h.state_warning);
   const banner = $("#disk-banner");
   banner.hidden = !(h.disk_low && h.disk_free != null);
   if (!banner.hidden) {
     banner.textContent = `Low disk space — only ${fmtBytes(h.disk_free)} free at the destination. `
-      + `Downloads stop below ${fmtBytes(state.diskHardMin)}.`;
+      + `The queue goes on hold below ${fmtBytes(state.diskHardMin)}.`;
   }
+}
+
+/** The server had to replace a damaged state file: say so until dismissed. */
+function showStateWarning(message) {
+  const seen = (() => { try { return sessionStorage.getItem("chive-state-warning"); } catch { return null; } })();
+  $("#state-banner").hidden = !message || seen === message;
+  $("#state-banner-text").textContent = message || "";
+}
+
+function dismissStateWarning() {
+  try { sessionStorage.setItem("chive-state-warning", $("#state-banner-text").textContent); } catch { /* private mode */ }
+  $("#state-banner").hidden = true;
 }
 
 async function updateYtdlp() {
@@ -687,14 +700,12 @@ function renderCard(v) {
   const queued = state.queuedIds.has(v.video_id);
   const downloaded = !!v.downloaded && !queued;      // on disk and not in the queue → locked
   const title = v.title || v.video_id;
-  const card = el("article", {
-    class: `video-card${queued ? " selected" : ""}${downloaded ? " downloaded" : ""}`,
-    "data-id": v.video_id, role: "button",
-    tabindex: downloaded ? "-1" : "0",
-    "aria-pressed": queued ? "true" : "false",
-    "aria-disabled": downloaded ? "true" : "false",
-    "aria-label": downloaded ? `Already downloaded: ${title}` : `${queued ? "Queued: " : "Queue "}${title}`,
-  });
+  const card = el("article", downloaded
+    ? { class: "video-card downloaded", "data-id": v.video_id, "aria-label": `Already downloaded: ${title}` }
+    : {
+      class: `video-card${queued ? " selected" : ""}`, "data-id": v.video_id, role: "button", tabindex: "0",
+      "aria-pressed": queued ? "true" : "false", "aria-label": `${queued ? "Queued: " : "Queue "}${title}`,
+    });
   if (!downloaded) {
     card.addEventListener("click", () => toggleCard(v.video_id));
     card.addEventListener("keydown", (e) => {
@@ -712,6 +723,10 @@ function renderCard(v) {
   ].filter(Boolean).join(" ");
   card.appendChild(el("div", { class: "card-body" }, [
     el("h3", { class: "card-title" }, v.title), el("div", { class: "card-meta" }, meta),
+    downloaded ? el("button", {
+      type: "button", class: "card-again", "aria-label": `Download again: ${title}`,
+      title: "Fetch a fresh copy, replacing the file if it is still there", onclick: () => downloadAgain(v),
+    }, "Download again") : null,
   ]));
   return card;
 }
@@ -730,6 +745,15 @@ function cardDetail(v) {
 function markCard(videoId, on) {
   const card = byDataId(".video-card", videoId);
   if (!card) return;
+  const v = state.videoById.get(videoId);
+  if (v && v.downloaded) {        // switches between the locked and queued looks
+    if (card.classList.contains("downloaded") !== on) return;
+    const hadFocus = card.contains(document.activeElement);
+    const fresh = renderCard(v);
+    card.replaceWith(fresh);
+    if (hadFocus) (fresh.querySelector(".card-again") || fresh).focus();
+    return;
+  }
   card.classList.toggle("selected", on);
   card.setAttribute("aria-pressed", on ? "true" : "false");
 }
@@ -750,15 +774,31 @@ function videoPayload(v) {
 }
 
 /** Queue videos with the current choices (optimistically marked). */
-async function queueVideos(videos, noun = "item") {
+async function queueVideos(videos, noun = "item", { force = false } = {}) {
   for (const v of videos) { state.queuedIds.add(v.video_id); markCard(v.video_id, true); }
   updateSelectedCount();
   const r = await post("/api/queue/add", {
-    videos: videos.map(videoPayload), source: state.mode, quality: state.quality,
+    videos: videos.map((v) => (force ? { ...videoPayload(v), force } : videoPayload(v))),
+    source: state.mode, quality: state.quality,
     sponsorblock: Array.from(state.sponsorblock), sponsorblock_mode: state.sbMode,
   });
   if (videos.length > 1) toast(`Queued ${plural(r.count || 0, noun)}.`);
+  else if (!r.count) {
+    toast("Not queued — it's already in the queue, or has no link Chive can download.", "notice");
+    state.queuedIds = queuedVideoIds(state.queue);
+    markCard(videos[0].video_id, state.queuedIds.has(videos[0].video_id));
+    updateSelectedCount();
+  }
   return r;
+}
+
+/** Queue something Chive already has (or once had) as a fresh download. */
+async function downloadAgain(v) {
+  try { await queueVideos([v], "item", { force: true }); } catch (err) {
+    state.queuedIds.delete(v.video_id);
+    markCard(v.video_id, false);
+    toast(err.message, "error");
+  }
 }
 
 // Clicking a card queues it; clicking a queued (still waiting) card removes
@@ -1015,7 +1055,11 @@ function handleEvent(payload) {
       break;
     case "disk":
       if (payload.low) {
-        toast("Low disk space at the destination — downloads may stop.", "error");
+        const message = payload.held
+          ? "Not enough disk space — the queue is on hold. Free some space, then press Start."
+          : "Low disk space at the destination — downloads may stop.";
+        toast(message, "error");
+        if (payload.held) notify("Chive", message, "disk");
         checkHealth();
       }
       break;
@@ -1173,6 +1217,7 @@ function bindSettings() {
     if (v) saveSettings({ download_dir: v }, "Destination updated.");
   });
   $("#update-ytdlp").addEventListener("click", updateYtdlp);
+  $("#state-banner-close").addEventListener("click", dismissStateWarning);
   $("#music-keep-full").addEventListener("change", (e) => saveSettings({ music_keep_full: e.target.checked }));
   $("#sync-hours").addEventListener("change", (e) => saveSettings({ podcast_sync_hours: Number(e.target.value) }));
 }

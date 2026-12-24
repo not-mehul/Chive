@@ -1,9 +1,10 @@
 """Followed podcasts: follow/unfollow, OPML, and syncing new episodes.
 
 Following a show means "keep it archived from now on": a sync queues every
-episode published since you followed it that isn't already downloaded or
-queued. (The back catalogue stays one "Queue all" click away.) Syncs run on
-demand, and optionally every N hours in the background.
+episode published since you followed it, once. Episodes you already have, or
+that you deleted or removed from the queue, aren't queued again. (The back
+catalogue stays one "Queue all" click away.) Syncs run on demand, and
+optionally every N hours in the background.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import threading
 import time
 from typing import Any
 
-from . import feeds, podcasts
+from . import feeds, library, podcasts
 from .manager import QueueManager
 
 
@@ -62,24 +63,38 @@ def new_episodes(feed: dict[str, Any], since: str, have: set[str]) -> list[dict[
     return out
 
 
+def _sync_show(manager: QueueManager, show: dict[str, Any], queue: list[dict[str, Any]]) -> int:
+    """Queue one show's new episodes; returns how many were added."""
+    feed = podcasts.load_feed(show["feed_url"], fresh=True)
+    name, episodes = feed["podcast"], feed["episodes"]
+    # Remember what we have of this show, so deleting it later doesn't bring it
+    # back. (Matched by show: feeds may number their episodes 1, 2, 3…)
+    ours = manager.podcast_downloaded(name, episodes) | {
+        it["video_id"] for it in queue if it["source"] == "podcast" and it["collection"] == name}
+    manager.seen_episodes.add(library.episode_key(name, e["video_id"])
+                              for e in episodes if e["video_id"] in ours)
+    have = (ours | {it["video_id"] for it in queue if it["status"] != "completed"}
+            | manager.library.ids(manager.download_dir))
+    fresh = [e for e in new_episodes(feed, show.get("since") or "", have)
+             if library.episode_key(name, e["video_id"]) not in manager.seen_episodes]
+    return len(manager.add(fresh, None, [], source="podcast")) if fresh else 0
+
+
 def sync(manager: QueueManager, feed_url: str | None = None) -> dict[str, Any]:
     """Queue new episodes of one followed show (or all). Returns
     {"added": n, "shows": {name: n}, "errors": {name: message}}."""
     targets = [f for f in follows(manager) if feed_url in (None, f["feed_url"])]
-    queued = {it["video_id"] for it in manager.snapshot() if it["status"] != "completed"}
+    queue = manager.snapshot()
     added_total, per_show, errors = 0, {}, {}
     for show in targets:
         try:
-            feed = podcasts.load_feed(show["feed_url"], fresh=True)
-        except RuntimeError as exc:
-            errors[show["name"]] = str(exc)
+            added = _sync_show(manager, show, queue)
+        except Exception as exc:  # one broken feed must not stop the others
+            errors[show["name"]] = str(exc) or exc.__class__.__name__
             continue
-        on_disk = manager.podcast_downloaded(feed["podcast"], feed["episodes"])
-        fresh = new_episodes(feed, show.get("since") or "", on_disk | queued | manager.library.ids())
-        if fresh:
-            added = manager.add(fresh, None, [], source="podcast")
-            per_show[show["name"]] = len(added)
-            added_total += len(added)
+        if added:
+            per_show[show["name"]] = added
+            added_total += added
     manager.update_settings({"podcast_last_sync": time.time()}, broadcast=False)
     return {"added": added_total, "shows": per_show, "errors": errors}
 

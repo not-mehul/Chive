@@ -5,6 +5,7 @@ Feeds are standard RSS 2.0, parsed with the stdlib — no third-party dep.
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -14,7 +15,7 @@ from typing import Any
 from urllib.parse import urlencode, urlparse
 
 from . import config
-from .util import TTLCache
+from .util import TTLCache, is_web_url
 
 _ITUNES_NS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 
@@ -42,6 +43,10 @@ class _HttpOnlyRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+# What fetching can raise. HTTPException (a malformed address, a cut-off
+# response) is not an OSError.
+_FETCH_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError, ValueError)
+
 _OPENER = urllib.request.build_opener(_HttpOnlyRedirects)
 
 
@@ -59,7 +64,7 @@ def search_podcasts(term: str, limit: int = 12) -> list[dict[str, Any]]:
     q = urlencode({"term": term, "media": "podcast", "entity": "podcast", "limit": limit})
     try:
         data = json.loads(http_get(f"{config.ITUNES_SEARCH_URL}?{q}", timeout=20))
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except _FETCH_ERRORS as exc:
         raise RuntimeError(f"podcast search failed: {exc}") from exc
     shows: list[dict[str, Any]] = []
     for r in data.get("results", []) if isinstance(data, dict) else []:
@@ -121,18 +126,21 @@ def parse_feed(raw: bytes) -> dict[str, Any]:
     if not artwork:
         it_img = channel.find(f"{{{_ITUNES_NS}}}image")
         artwork = it_img.get("href") if it_img is not None else None
+    if not is_web_url(artwork):
+        artwork = None
     episodes: list[dict[str, Any]] = []
     for item in channel.findall("item"):
         enc = item.find("enclosure")
         url = enc.get("url") if enc is not None else None
-        if not url:
+        if not is_web_url(url):     # feeds are untrusted: only real web links
             continue
         ep_img = item.find(f"{{{_ITUNES_NS}}}image")
+        thumbnail = ep_img.get("href") if ep_img is not None else None
         episodes.append({
             "video_id": (item.findtext("guid") or "").strip() or url,
             "url": url,
             "title": (item.findtext("title") or "Episode").strip(),
-            "thumbnail": ep_img.get("href") if ep_img is not None else artwork,
+            "thumbnail": thumbnail if is_web_url(thumbnail) else artwork,
             "duration": parse_duration(item.findtext(f"{{{_ITUNES_NS}}}duration")),
             "upload_date": rss_date(item.findtext("pubDate")),
             "collection": show,
@@ -148,7 +156,7 @@ def load_feed(feed_url: str, fresh: bool = False) -> dict[str, Any]:
         return cached
     try:
         raw = http_get(feed_url, timeout=30)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except _FETCH_ERRORS as exc:
         raise RuntimeError(f"could not fetch feed: {exc}") from exc
     feed = parse_feed(raw)
     FEED_CACHE.set(feed_url, feed)

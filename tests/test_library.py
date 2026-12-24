@@ -11,8 +11,9 @@ from unittest import mock
 import support
 from support import fake_command, make_manager, status_of, wait_for
 
-from chive import catalog, feeds, podcasts, subscriptions
+from chive import catalog, feeds, library, podcasts, subscriptions
 from chive.api import create_app
+from chive.manager import QueueManager
 
 
 def _populate(root: Path) -> None:
@@ -57,7 +58,8 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(by_path["Web/Vimeo/Someone/Talk [42].webm"]["source"], "web")
         self.assertEqual(by_path["loose.mp3"]["source"], "other")
         self.assertEqual(lib["counts"], {"youtube": 1, "podcast": 1, "music": 2, "web": 1, "other": 1})
-        self.assertEqual(self.index.ids(), {"vid"})
+        self.assertEqual(self.index.ids(self.root), {"vid"})
+        self.assertEqual(self.index.ids(support.tmpdir()), set())           # another folder
 
     def test_search_filter_sort_and_paging(self):
         L = lambda **kw: catalog.list_library(self.root, self.index, **kw)
@@ -200,6 +202,62 @@ class SubscriptionTests(unittest.TestCase):
         self.assertEqual(queued[0]["extra"]["tags"]["artist"], "Host")      # tagged from the feed
         self.assertGreater(self.m.settings_copy().podcast_last_sync, 0)
 
+    def _sync(self, feed):
+        with mock.patch.object(podcasts, "load_feed", return_value=feed):
+            return subscriptions.sync(self.m)["added"]
+
+    def test_removed_and_deleted_episodes_stay_gone(self):
+        subscriptions.follow(self.m, "https://a/feed", "Show", since="20250101")
+        folder = self.m.download_dir / "Show"
+        folder.mkdir(parents=True)
+        on_disk = folder / library.podcast_filename("Ep had", "had", "mp3")
+        on_disk.write_bytes(b"x")
+        feed = _feed(("had", "20250301"), ("n1", "20250302"))
+        self.assertEqual(self._sync(feed), 1)
+        on_disk.unlink()
+        self.m.remove(self.m.snapshot()[0]["id"])
+        self.assertEqual(self._sync(feed), 0)
+        # …also after a restart; and a genuinely new episode still arrives.
+        self.m = QueueManager(state_file=self.m.state_file, item_log_dir=self.m.item_log_dir,
+                              start_dispatcher=False)
+        self.assertEqual(self._sync(_feed(("n1", "20250302"), ("n2", "20250303"))), 1)
+
+    def test_shows_with_the_same_episode_ids_do_not_hide_each_other(self):
+        feed = _feed(("1", "20250301"))
+        other = {"podcast": "Other", "artwork": None,
+                 "episodes": [{**feed["episodes"][0], "collection": "Other"}]}
+        subscriptions.follow(self.m, "https://a/feed", "Show", since="20250101")
+        self.assertEqual(self._sync(feed), 1)
+        self._sync(other)
+        self.m.remove(self.m.snapshot()[0]["id"])
+        self.assertEqual(self._sync(other), 1)
+
+    def test_clearing_a_failed_episode_lets_it_be_tried_again(self):
+        subscriptions.follow(self.m, "https://a/feed", "Show", since="20250101")
+        feed = _feed(("bad", "20250301"), ("stopped", "20250301"))
+        self.assertEqual(self._sync(feed), 2)
+        for it in self.m._items.values():
+            it.status = "failed" if it.video_id == "bad" else "cancelled"
+        self.m.clear_finished()
+        self.assertEqual(self._sync(feed), 1)
+        self.assertEqual(self.m.snapshot()[0]["video_id"], "bad")
+
+    def test_one_broken_feed_does_not_stop_the_others(self):
+        # A space makes http.client raise InvalidURL, which is not an OSError.
+        subscriptions.follow(self.m, "http://127.0.0.1/a feed", "Bad address")
+        subscriptions.follow(self.m, "https://b/feed", "Odd")
+        subscriptions.follow(self.m, "https://c/feed", "Show", since="20250101")
+        real = podcasts.load_feed
+
+        def load(url, fresh=False):
+            if url == "https://b/feed":
+                raise KeyError("surprise")
+            return _feed(("n1", "20250301")) if url == "https://c/feed" else real(url, fresh=fresh)
+        with mock.patch.object(podcasts, "load_feed", side_effect=load):
+            r = subscriptions.sync(self.m)
+        self.assertEqual((r["added"], set(r["errors"])), (1, {"Bad address", "Odd"}))
+        self.assertGreater(self.m.settings_copy().podcast_last_sync, 0)
+
     def test_sync_reports_feed_errors(self):
         subscriptions.follow(self.m, "https://a/feed", "Broken")
         with mock.patch.object(podcasts, "load_feed", side_effect=RuntimeError("404")):
@@ -225,6 +283,38 @@ class SubscriptionTests(unittest.TestCase):
 
 
 class ManagerLibraryTests(unittest.TestCase):
+    def test_ids_follow_the_files(self):
+        m = make_manager(use_archive=False)
+        clip = m.download_dir / "Web" / "clip.mp4"
+        clip.parent.mkdir(parents=True)
+        clip.write_bytes(b"x")
+        (it,) = m.add([{"video_id": "w1", "url": "https://w/1", "title": "Clip"}], "1080p", [], source="web")
+        m._items[it.id].output_file = str(clip)
+        m._end_item(m._items[it.id], "completed", "Saved")
+        self.assertIn("w1", m.downloaded_ids())
+        first = m.download_dir
+        m.update_settings({"download_dir": str(support.tmpdir())})
+        self.assertNotIn("w1", m.downloaded_ids())            # not in this folder
+        m.update_settings({"download_dir": str(first)})
+        self.assertIn("w1", m.downloaded_ids())
+        clip.unlink()                                          # deleted outside Chive
+        m.library_changed()
+        self.assertNotIn("w1", m.downloaded_ids())
+
+    def test_archive_counts_only_while_it_is_used(self):
+        m = make_manager(use_archive=True)
+        m.download_dir.mkdir(parents=True, exist_ok=True)
+        (m.download_dir / "archive.txt").write_text("youtube aaaaaaaaaaa\n")
+        self.assertIn("aaaaaaaaaaa", m.downloaded_ids())
+        m.update_settings({"use_archive": False})
+        self.assertNotIn("aaaaaaaaaaa", m.downloaded_ids())
+
+    def test_leftover_sidecars_are_not_a_download(self):
+        d = support.tmpdir()
+        (d / "A [aaaaaaaaaaa].jpg").write_bytes(b"x")
+        (d / "B [bbbbbbbbbbb].webm").write_bytes(b"x")
+        self.assertEqual(library.scan_video_ids(d), {"bbbbbbbbbbb"})
+
     def test_finished_album_is_recorded_track_by_track(self):
         m = make_manager(start_dispatcher=True)
         self.addCleanup(m.shutdown)

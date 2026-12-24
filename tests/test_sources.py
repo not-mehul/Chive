@@ -191,6 +191,18 @@ class PodcastTests(unittest.TestCase):
         self.assertEqual(eps["Ep 1: Hello"]["thumbnail"], "http://art/show.jpg")
         self.assertEqual(eps["Ep 2: World"]["thumbnail"], "http://art/ep2.jpg")
 
+    def test_feed_links_must_be_web_links(self):
+        rss = (b'<rss xmlns:i="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>T</title>'
+               b'<i:image href="//host/share.jpg"/>'
+               b'<item><title>opt</title><enclosure url="--config-locations=x"/></item>'
+               b'<item><title>file</title><enclosure url="file:///etc/passwd"/></item>'
+               b'<item><title>ok</title><enclosure url="HTTPS://cdn/a.mp3"/><i:image href="/local.jpg"/></item>'
+               b'</channel></rss>')
+        feed = podcasts.parse_feed(rss)
+        self.assertEqual([e["title"] for e in feed["episodes"]], ["ok"])
+        self.assertIsNone(feed["artwork"])
+        self.assertIsNone(feed["episodes"][0]["thumbnail"])
+
     def test_bad_feeds(self):
         with self.assertRaisesRegex(RuntimeError, "parse"):
             podcasts.parse_feed(b"<not xml")

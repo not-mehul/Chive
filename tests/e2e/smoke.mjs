@@ -165,6 +165,27 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement.id), "channel-url");
   step("music / any-site / podcast modes switch, and / focuses search");
 
+  // ---- something already in the library is locked, but can be fetched again
+  await page.click('#mode-seg button[data-mode="web"]');
+  const lookUp = async () => { await page.fill("#channel-url", mediaUrl); await page.press("#channel-url", "Enter"); };
+  page.once("dialog", (d) => d.accept());
+  await page.click("#q-clear");
+  await page.waitForSelector(".qitem", { state: "detached" });
+  await page.click("#settings-btn");
+  await page.click('#quality-seg button:has-text("MP3")');
+  await page.keyboard.press("Escape");
+  await lookUp();
+  await page.click(".video-card");
+  await page.waitForSelector('.qitem[data-status="completed"]', { timeout: 30000 });
+  await lookUp();
+  await page.click(".video-card.downloaded .card-title");          // locked: a click does nothing
+  await page.click(".video-card.downloaded .card-again");
+  await page.waitForSelector(".video-card.selected:not(.downloaded)");
+  await page.waitForFunction(() => document.querySelectorAll('.qitem[data-status="completed"]').length === 2,
+    null, { timeout: 30000 });
+  assert.equal(await page.locator(".qitem").count(), 2);
+  step("an item in the library is locked, and Download again fetches it once more");
+
   assert.deepEqual(pageErrors, [], "no uncaught page errors");
   step("no uncaught errors in the page");
 } catch (err) {

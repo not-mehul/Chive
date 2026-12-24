@@ -117,7 +117,7 @@ def fetch_entries(url: str, end: int) -> list[dict[str, Any]]:
         return cached["entries"]
     entries = ytdlp.run_json_lines(
         ["--flat-playlist", "--dump-json", "--no-warnings", "--ignore-no-formats-error",
-         "--playlist-items", f"1:{end}", url],
+         "--playlist-items", f"1:{end}", "--", url],
         timeout=config.SCRAPE_TIMEOUT, what="scrape")
     SCRAPE_CACHE.set(url, {"entries": entries, "end": end})
     return entries
@@ -200,7 +200,7 @@ def search_channels(query: str, limit: int = 6) -> list[dict[str, Any]]:
     so we mine the channel fields off a small `ytsearch` of videos."""
     entries = ytdlp.run_json_lines(
         ["--flat-playlist", "--dump-json", "--no-warnings", "--ignore-no-formats-error",
-         f"ytsearch{max(limit * 4, 12)}:{query}"],
+         "--", f"ytsearch{max(limit * 4, 12)}:{query}"],
         timeout=60, what="search")
     seen: dict[str, dict[str, Any]] = {}
     for e in entries:

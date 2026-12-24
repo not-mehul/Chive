@@ -68,7 +68,7 @@ def resolve(text: str) -> dict[str, Any]:
         raise ValueError("Paste an album or playlist URL, or type an album to search")
     if not _is_url(text):
         entries = ytdlp.run_json_lines(
-            ["--flat-playlist", "--dump-json", "--no-warnings", f"ytsearch20:{text} full album"],
+            ["--flat-playlist", "--dump-json", "--no-warnings", "--", f"ytsearch20:{text} full album"],
             timeout=60, what="music search")
         cards = [_album_card(e) for e in entries if e.get("id")]
         for c in cards:              # search hits: assume full albums; split if chapters exist
@@ -78,7 +78,7 @@ def resolve(text: str) -> dict[str, Any]:
 
     entries = ytdlp.run_json_lines(
         ["--flat-playlist", "--dump-json", "--no-warnings", "--ignore-no-formats-error",
-         "--playlist-items", f"1:{config.RESOLVE_LIMIT}", text],
+         "--playlist-items", f"1:{config.RESOLVE_LIMIT}", "--", text],
         timeout=config.SCRAPE_TIMEOUT, what="music lookup")
     entries = [e for e in entries if e.get("id")]
     if not entries:

@@ -147,6 +147,7 @@ def create_app(manager: QueueManager,
             "disk_total": disk_total(dl_dir),
             "disk_low": free is not None and free < config.DISK_SOFT_WARN,
             "disk_hard_min": config.DISK_HARD_MIN,
+            "state_warning": manager.state_warning,   # a damaged state file was replaced
         })
 
     # ----- sources ---------------------------------------------------------------
@@ -224,7 +225,8 @@ def create_app(manager: QueueManager,
                 query=(data.get("query") or "").strip() or None)
         except RuntimeError as exc:
             return _error(str(exc), 502)
-        have = manager.podcast_downloaded(result["podcast"], result["videos"]) | manager.library.ids()
+        have = (manager.podcast_downloaded(result["podcast"], result["videos"])
+                | manager.library.ids(manager.download_dir))
         for v in result["videos"]:
             v["downloaded"] = v["video_id"] in have
         result["followed"] = any(f["feed_url"] == feed for f in subscriptions.follows(manager))

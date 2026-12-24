@@ -54,6 +54,16 @@ class QueueMutationTests(unittest.TestCase):
         # A podcast episode without a URL can't be downloaded.
         self.assertEqual(self.m.add([{"video_id": "h"}], None, [], source="podcast"), [])
 
+    def test_only_links_are_queued(self):
+        bad = ["--config-locations=x", "-v", "file:///etc/passwd", "FILE:/etc/passwd", "/etc/passwd", "C:\\x",
+               "ytdl", "", 5, "https://x/\x00"]
+        for source in ("podcast", "web", "music", "youtube"):
+            added = self.m.add([{"video_id": f"b{n}", "url": u, "title": "t"} for n, u in enumerate(bad) if u],
+                               "1080p", [], source=source)
+            self.assertEqual(added, [], source)
+        self.assertEqual(len(self.m.add([{"video_id": "w", "url": "kaltura:1:2"}], "1080p", [], source="web")), 1)
+        self.assertEqual(self.m.add([{"video_id": "p", "url": "kaltura:1:2"}], None, [], source="podcast"), [])
+
     def test_add_remembers_choices(self):
         self.m.add(_videos("a"), "720p", ["intro"], sb_mode="mark")
         s = self.m.settings()
@@ -150,9 +160,10 @@ class PersistenceTests(unittest.TestCase):
         d = support.tmpdir()
         (d / "state.json").write_text(json.dumps({
             "concurrency": "x",
-            "queue": [{"video_id": "ok", "url": "u", "status": "weird"},
+            "queue": [{"video_id": "ok", "url": "https://u/1", "status": "weird"},
                       {"title": "missing id"}, "junk",
-                      {"video_id": "ok2", "url": "u", "progress": "NaNx"}],
+                      {"video_id": "opt", "url": "--version"},
+                      {"video_id": "ok2", "url": "https://u/1", "progress": "NaNx"}],
         }))
         m = QueueManager(state_file=d / "state.json", item_log_dir=d / "logs",
                          start_dispatcher=False)
@@ -160,8 +171,36 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(m.snapshot()[0]["status"], "pending")
         self.assertEqual(m.settings()["concurrency"], 1)
 
+    def _restart(self, d):
+        return QueueManager(state_file=d / "state.json", item_log_dir=d / "logs", start_dispatcher=False)
+
+    def test_damaged_state_is_set_aside_and_restored_from_backup(self):
+        d = support.tmpdir()
+        m = self._restart(d)
+        m.update_settings({"concurrency": 3})
+        m.add(_videos("a"), "1080p", [])
+        self.assertIsNone(self._restart(d).state_warning)          # a good start keeps a backup
+        (d / "state.json").write_text('{"queue": [')
+        with mock.patch("sys.stderr"):
+            again = self._restart(d)
+        self.assertEqual([i["video_id"] for i in again.snapshot()], ["a"])
+        self.assertEqual(again.settings()["concurrency"], 3)
+        self.assertIn("restored its last backup", again.state_warning)
+        (kept,) = d.glob("state.json.damaged-*")
+        self.assertEqual(kept.read_text(), '{"queue": [')
+
+    def test_damaged_state_without_a_backup_is_kept(self):
+        d = support.tmpdir()
+        (d / "state.json").write_bytes(b"\xff\xfe garbage")
+        with mock.patch("sys.stderr"):
+            m = self._restart(d)
+        m.update_settings({"concurrency": 2})
+        self.assertIn("started fresh", m.state_warning)
+        (kept,) = d.glob("state.json.damaged-*")
+        self.assertEqual(kept.read_bytes(), b"\xff\xfe garbage")
+
     def test_item_from_dict_sanitises(self):
-        it = QueueItem.from_dict({"video_id": "v", "url": "u", "sponsorblock": ["x", "intro"],
+        it = QueueItem.from_dict({"video_id": "v", "url": "https://u/1", "sponsorblock": ["x", "intro"],
                                   "sponsorblock_mode": "?", "source": "??"}, "1080p")
         self.assertEqual((it.sponsorblock, it.sponsorblock_mode, it.source),
                          (["intro"], "remove", "youtube"))
@@ -284,11 +323,26 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(status_of(self.m, it.id), "pending")
         self.assertFalse(self.m.is_running())
 
-    def test_low_disk_refuses_to_start(self):
+    def test_low_disk_holds_the_queue(self):
+        self.m.update_settings({"concurrency": 3})
+        q = self.m.listen()
+        self.m.start()
         with mock.patch.object(manager_mod, "disk_free", return_value=10):
-            it = self._run("disk1")
-        self.assertEqual(it["status"], "failed")
-        self.assertIn("Insufficient disk space", it["message"])
+            items = self.m.add(_videos(*"abcdef"), "1080p", [])
+            wait_for(lambda: not self.m.is_running() and not self.m._dispatched)
+        self.assertEqual({status_of(self.m, i.id) for i in items}, {"pending"})
+        held = [e for e in _drain(q) if e["type"] == "disk"]
+        self.assertEqual([(e["low"], e["held"]) for e in held], [(True, True)])     # said once
+        self.m.start()                                       # space was freed
+        wait_for(lambda: {status_of(self.m, i.id) for i in items} == {"completed"})
+
+    def test_unexpected_error_fails_the_item_and_frees_its_slot(self):
+        with mock.patch.object(self.m, "_consume_output", side_effect=RuntimeError("boom")), \
+                mock.patch("traceback.print_exc"):
+            it = self._run("crash", mode="hang")
+        self.assertEqual((it["status"], it["message"]), ("failed", "Unexpected error: boom"))
+        self.assertEqual(self.m._active_procs, {})
+        self.assertEqual(self._run("next")["status"], "completed")
 
     def test_missing_binary(self):
         with mock.patch.object(self.m, "build_command", return_value=["/no/such/yt-dlp"]):

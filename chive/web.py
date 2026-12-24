@@ -38,7 +38,7 @@ def resolve(text: str) -> dict[str, Any]:
     url = require_url(text)
     entries = ytdlp.run_json_lines(
         ["--flat-playlist", "--dump-json", "--no-warnings", "--ignore-no-formats-error",
-         "--playlist-items", f"1:{config.RESOLVE_LIMIT}", url],
+         "--playlist-items", f"1:{config.RESOLVE_LIMIT}", "--", url],
         timeout=config.SCRAPE_TIMEOUT, what="lookup")
     entries = [e for e in entries if e.get("id") is not None]
     if not entries:

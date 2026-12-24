@@ -24,4 +24,4 @@ entry point; this package holds the bridge:
     api            the Flask app (JSON + Server-Sent Events)
 """
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
