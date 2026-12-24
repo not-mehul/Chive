@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import uuid
 from collections import deque
 from dataclasses import asdict
@@ -28,9 +29,11 @@ from .util import (
     detached_popen_kwargs,
     disk_free,
     force_kill,
-    human_bytes,
-    load_json,
+    is_download_link,
+    is_web_url,
+    load_json_safely,
     terminate_proc,
+    utf8_env,
 )
 
 _WINDOWS_CTRL_EXIT = (3221225786, -1073741510)   # 0xC000013A: CTRL_BREAK/CTRL_C
@@ -48,6 +51,8 @@ class QueueManager:
         self.item_log_dir = item_log_dir
         # The library index lives next to the state file.
         self.library = catalog.LibraryIndex(library_file or state_file.with_name("library.json"))
+        self.seen_episodes = library.SeenEpisodes(state_file.with_name("podcasts-seen.json"))
+        self.state_warning: str | None = None
         self._lock = threading.Lock()
         self._persist_lock = threading.Lock()   # snapshot+write as one step
         self._wake = threading.Event()
@@ -64,7 +69,7 @@ class QueueManager:
         # Per-item log: an in-memory tail mirrored to <item_log_dir>/<id>.log.
         self._logs: dict[str, deque[str]] = {}
         self._log_files: dict[str, IO[str]] = {}
-        self._dl_scan: dict[str, Any] | None = None
+        self._dl_scan: dict[tuple[Path, str], tuple[float, set[str]]] = {}
         self._load()
         if start_dispatcher:
             threading.Thread(target=self._dispatch_loop, daemon=True,
@@ -73,7 +78,9 @@ class QueueManager:
     # ----- persistence ---------------------------------------------------
 
     def _load(self) -> None:
-        data = load_json(self.state_file)
+        data, problem = load_json_safely(self.state_file)
+        problems = (problem, self.library.warning, self.seen_episodes.warning)
+        self.state_warning = " ".join(w for w in problems if w) or None
         self._settings = Settings.from_dict(data)
         for raw in data.get("queue") or []:
             if not isinstance(raw, dict):
@@ -126,7 +133,7 @@ class QueueManager:
             changed = trial.update(changes)     # raises before anything applies
             self._settings = trial
             if "download_dir" in changed:
-                self._dl_scan = None
+                self._dl_scan.clear()
         if changed:
             if broadcast:
                 self._broadcast({"type": "settings", **changed})
@@ -165,17 +172,19 @@ class QueueManager:
         with self._lock:
             # Dedup against non-completed items: a failed/cancelled one should
             # be re-run via Retry; a completed one may be queued again.
-            existing = {self._items[i].video_id for i in self._order
-                        if self._items[i].status != "completed"}
+            existing = {_identity(it.source, it.video_id, it.collection)
+                        for it in self._items.values() if it.status != "completed"}
             for v in videos:
                 if not isinstance(v, dict):
                     continue
                 vid = v.get("video_id") or v.get("id")
-                if not vid or not isinstance(vid, str) or vid in existing:
+                if not vid or not isinstance(vid, str):
                     continue
                 url = v.get("url") or (f"https://www.youtube.com/watch?v={vid}"
                                        if source == "youtube" else None)
-                if not url or not isinstance(url, str):
+                # Links come from feeds and sites: never pass on anything that
+                # isn't an address (podcast audio is always a web link).
+                if not (is_web_url(url) if source == "podcast" else is_download_link(url)):
                     continue
                 extra: dict[str, Any] = {}
                 collection = None
@@ -185,6 +194,11 @@ class QueueManager:
                 elif source == "music":
                     extra = music.item_extra(v)
                     collection = extra["tags"]["album"]
+                identity = _identity(source, vid, collection)
+                if identity in existing:
+                    continue
+                if v.get("force") is True:      # "Download again"
+                    extra["force"] = True
                 item = QueueItem(
                     id=str(uuid.uuid4()), video_id=vid, url=url,
                     title=v.get("title") or vid, thumbnail=v.get("thumbnail"),
@@ -194,8 +208,10 @@ class QueueManager:
                 )
                 self._items[item.id] = item
                 self._order.append(item.id)
-                existing.add(vid)
+                existing.add(identity)
                 added.append(item)
+        if source == "podcast":
+            self.seen_episodes.add(library.episode_key(i.collection or "", i.video_id) for i in added)
         if added:
             # One event per batch — queueing a 500-episode feed must not send
             # 500 events (each a full client re-render; overflowing buffers).
@@ -240,10 +256,14 @@ class QueueManager:
     def clear_finished(self) -> int:
         with self._lock:
             dropped = [i for i in self._order if self._items[i].status in FINISHED_STATUSES]
+            failed = [it for it in map(self._items.get, dropped)
+                      if it.status == "failed" and it.source == "podcast"]
             for iid in dropped:
                 del self._items[iid]
                 self._logs.pop(iid, None)
             self._order = [i for i in self._order if i in self._items]
+        # A followed show may try its failed episodes again at the next check.
+        self.seen_episodes.forget(library.episode_key(i.collection or "", i.video_id) for i in failed)
         for iid in dropped:
             self._delete_log_file(iid)
         if dropped:
@@ -319,24 +339,34 @@ class QueueManager:
 
     # ----- already-downloaded detection ----------------------------------------
 
-    def downloaded_ids(self) -> set[str]:
-        """YouTube ids already archived: completed items, the download
-        archive, and a cached scan of the destination for "[<id>]" files."""
+    def downloaded_ids(self, source: str = "youtube") -> set[str]:
+        """Ids `source` already has in the current download folder: files that
+        are really there (a cached look at finished items, the library index
+        and "[<id>]" file names) plus, when it is in use, the download archive.
+        Per source: having a video doesn't mean having its album."""
         with self._lock:
-            ids = {it.video_id for it in self._items.values() if it.status == "completed"}
+            finished = [(it.video_id, _output_paths(it)) for it in self._items.values()
+                        if it.status == "completed" and it.source == source]
             folder = self._settings.download_dir
-            scan = self._dl_scan
-        if scan and scan["dir"] == folder and time.time() - scan["ts"] < _DISK_SCAN_TTL:
-            disk = scan["ids"]
+            use_archive = self._settings.use_archive and source in ("youtube", "web")
+            scan = self._dl_scan.get((folder, source))
+        if scan and time.time() - scan[0] < _DISK_SCAN_TTL:
+            disk = scan[1]
         else:
-            disk = library.scan_video_ids(folder)
+            disk = self.library.ids(folder, source)
+            if source == "youtube":
+                disk |= library.scan_video_ids(folder)
+            disk |= {vid for vid, paths in finished
+                     if any(catalog.rel_of(folder, p) and Path(p).exists() for p in paths)}
             with self._lock:
-                self._dl_scan = {"dir": folder, "ts": time.time(), "ids": disk}
-        return ids | disk | library.archive_ids(folder) | self.library.ids()
+                self._dl_scan[(folder, source)] = (time.time(), disk)
+        return disk | library.archive_ids(folder) if use_archive else disk
 
     def podcast_downloaded(self, collection: str, episodes: list[dict[str, Any]]) -> set[str]:
         folder = self.download_dir / library.safe_segment(collection or "Podcasts")
-        return library.podcast_downloaded(folder, episodes)
+        recorded = self.library.ids(self.download_dir, "podcast", collection)
+        return (library.podcast_downloaded(folder, episodes)
+                | {e["video_id"] for e in episodes if e.get("video_id") in recorded})
 
     # ----- per-item logs -------------------------------------------------------
 
@@ -437,7 +467,7 @@ class QueueManager:
     def library_changed(self) -> None:
         """Files were added/removed outside a download (e.g. a library delete)."""
         with self._lock:
-            self._dl_scan = None
+            self._dl_scan.clear()
         self._broadcast({"type": "library"})
 
     def notify(self, message: str) -> None:
@@ -497,14 +527,41 @@ class QueueManager:
         return commands.build_command(item, self.settings_copy())
 
     def _process(self, item: QueueItem) -> None:
-        self._begin_item_log(item)
+        """Run one download, whatever happens: an unexpected error must fail the
+        item, not leave it "downloading" and holding a slot for good."""
+        try:
+            self._download(item)
+        except Exception as exc:
+            traceback.print_exc()
+            with self._lock:
+                proc = self._active_procs.pop(item.id, None)
+                self._pausing.discard(item.id)
+            if proc is not None:
+                force_kill(proc)
+                proc.wait()
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            self._fail_before_start(item, f"Unexpected error: {exc or exc.__class__.__name__}")
+
+    def _hold_for_disk_space(self, item: QueueItem, free: int) -> None:
+        """Too little space to start: stop the queue and leave the item waiting,
+        rather than failing everything behind it one by one."""
+        with self._lock:
+            self._dispatched.discard(item.id)
+            already_held, self._running = not self._running, False
+        if already_held:        # another worker noticed first
+            return
+        self._broadcast({"type": "state", "running": False})
+        self._broadcast({"type": "disk", "free_bytes": free, "low": True, "held": True})
+
+    def _download(self, item: QueueItem) -> None:
         # Refuse to start when critically low on space — a failed write
         # halfway through is worse than not starting.
         free = disk_free(self.download_dir)
         if free is not None and free < config.DISK_HARD_MIN:
-            self._broadcast({"type": "disk", "free_bytes": free, "low": True})
-            self._fail_before_start(item, f"Insufficient disk space ({human_bytes(free)} free)")
+            self._hold_for_disk_space(item, free)
             return
+        self._begin_item_log(item)
 
         with self._lock:
             item.status = "downloading"
@@ -516,7 +573,8 @@ class QueueManager:
         try:
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
-                encoding="utf-8", errors="replace", **detached_popen_kwargs())
+                encoding="utf-8", errors="replace",
+                env=utf8_env(), **detached_popen_kwargs())
         except OSError as exc:
             msg = "yt-dlp not found on PATH" if isinstance(exc, FileNotFoundError) else str(exc)
             self._fail_before_start(item, msg)
@@ -654,7 +712,7 @@ class QueueManager:
                     item.total_bytes = size
                 if item.total_bytes:
                     item.downloaded_bytes = item.total_bytes
-                self._dl_scan = None     # the library just changed
+                self._dl_scan.clear()     # the library just changed
             snap = asdict(item)
             root = self._settings.download_dir
         if status == "completed" and self._record_in_library(item, root):
@@ -676,7 +734,11 @@ class QueueManager:
             "date": tags.get("date") or item.extra.get("upload_date"),
             "title": item.title, "duration": item.duration,
         }
-        return bool(self.library.record(root, files, meta))
+        try:
+            return bool(self.library.record(root, files, meta))
+        except OSError as exc:      # the download itself is fine
+            print(f"[chive] could not save the library index: {exc}", file=sys.stderr)
+            return False
 
     def shutdown(self, timeout: float = 5.0) -> None:
         """Stop every running download before the server exits. Downloads run
@@ -700,13 +762,24 @@ class QueueManager:
         self._persist()
 
 
+def _identity(source: str, video_id: str, collection: str | None) -> tuple[str, ...]:
+    """What makes an item the same as another. Ids are only unique within a
+    source, and a podcast's only within its show (some just count 1, 2, 3…)."""
+    return (source, collection or "", video_id) if source == "podcast" else (source, video_id)
+
+
+def _output_paths(item: QueueItem) -> list[str]:
+    """What a finished item left on disk: its file, or all its album tracks."""
+    paths = [f.get("path") for f in item.extra.get("files") or []] or [item.output_file]
+    return [p for p in paths if p]
+
+
 def _files_size(item: QueueItem) -> float | None:
     """Bytes on disk for a finished item: its file, or all its album tracks."""
-    paths = [f.get("path") for f in item.extra.get("files") or []] or [item.output_file]
     total = 0.0
-    for p in paths:
+    for p in _output_paths(item):
         try:
-            total += Path(p).stat().st_size if p and Path(p).is_file() else 0
+            total += Path(p).stat().st_size if Path(p).is_file() else 0
         except OSError:
             pass
     return total or None

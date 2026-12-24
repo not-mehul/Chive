@@ -8,8 +8,10 @@ invocation (`base_cmd`) is used for scraping, search and the binary fallback.
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +19,8 @@ import threading
 import time
 from typing import Any
 
-from .config import RUNNER_PATH
+from .config import RUNNER_PATH, YTDLP_REQUIREMENTS
+from .util import utf8_env
 
 # Tool versions only change on an install/update, but probing them spawns a
 # process (~0.5 s for yt-dlp). Cache them; `invalidate_versions` after updating.
@@ -102,7 +105,42 @@ def ffmpeg_version() -> str | None:
     return _cached("ffmpeg", compute)
 
 
+def youtube_support() -> tuple[str | None, str | None]:
+    """(JavaScript runtime, problem). Without a runtime and its helper library
+    yt-dlp misses YouTube formats. yt-dlp is asked itself, since runtimes can
+    also be enabled in its own configuration."""
+    def compute():
+        base = base_cmd()
+        if base is None:
+            return None
+        try:
+            out = subprocess.run(base + ["--verbose"], capture_output=True, encoding="utf-8",
+                                 errors="replace", timeout=20, env=utf8_env()).stderr
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return out or None
+    report = _cached("yt-dlp report", compute)
+    if report is None:
+        return None, None
+    return read_youtube_support(report)
+
+
+def read_youtube_support(report: str) -> tuple[str | None, str | None]:
+    """Interpret the header yt-dlp prints with --verbose."""
+    lines = dict(re.findall(r"^\[debug\] (JS runtimes|Optional libraries): (.*)$", report, re.M))
+    if "JS runtimes" not in lines:
+        return None, "This yt-dlp is too old for YouTube."
+    usable = [r.strip() for r in lines["JS runtimes"].split(",")
+              if r.strip() != "none" and "unsupported" not in r]
+    if not usable:
+        return None, "YouTube formats may be missing: no JavaScript runtime (Deno) was found."
+    if "yt_dlp_ejs" not in lines.get("Optional libraries", ""):
+        return usable[0], "YouTube formats may be missing: the yt-dlp-ejs library isn't installed."
+    return usable[0], None
+
+
 def invalidate_versions() -> None:
+    importlib.invalidate_caches()       # an update may have added packages
     with _versions_lock:
         _versions.clear()
 
@@ -115,8 +153,8 @@ def run_json_lines(args: list[str], timeout: int, what: str) -> list[dict[str, A
     if base is None:
         raise RuntimeError("yt-dlp is not installed or not on PATH")
     try:
-        proc = subprocess.run(base + args, capture_output=True, text=True,
-                              timeout=timeout, check=False)
+        proc = subprocess.run(base + args, capture_output=True, encoding="utf-8", errors="replace",
+                              timeout=timeout, check=False, env=utf8_env())
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"{what} timed out after {timeout}s") from None
     if proc.returncode != 0 and not proc.stdout.strip():
@@ -137,9 +175,9 @@ def run_json_lines(args: list[str], timeout: int, what: str) -> list[dict[str, A
 
 
 def update_command() -> list[str] | None:
-    """How to update yt-dlp: pip for a module install, -U for the binary."""
+    """How to update yt-dlp (and what it needs for YouTube): pip for a module install, -U for the binary."""
     if module_available():
-        return [sys.executable, "-m", "pip", "install", "-U", "yt-dlp"]
+        return [sys.executable, "-m", "pip", "install", "-U", *YTDLP_REQUIREMENTS]
     base = base_cmd()
     return base + ["-U"] if base else None
 

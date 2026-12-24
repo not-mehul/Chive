@@ -8,6 +8,7 @@ ytdlp_runner.py); without the runner they fall back to yt-dlp's embedding.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from . import config, ytdlp
 from .library import podcast_filename, safe_segment
@@ -16,26 +17,26 @@ from .progress import PROGRESS_TEMPLATE
 from .settings import Settings
 
 
-def _prefix(out_template: str, runner: list[str] | None) -> list[str]:
+def _prefix(item: QueueItem, out_template: str, runner: list[str] | None) -> list[str]:
     """Shared invocation: the flushing API runner when available, else the
     binary + --progress-template. Both emit the same [YTPROG] lines."""
     cmd = list(runner) if runner else list(ytdlp.base_cmd() or ["yt-dlp"])
     cmd += ["--newline", "--no-colors", "--no-playlist"]
     if runner is None:
-        cmd += ["--progress-template", PROGRESS_TEMPLATE]
+        cmd += ["--progress-template", PROGRESS_TEMPLATE, "--encoding", "utf-8"]
     # --print implies --quiet, which would silence every status line we rely
     # on (archive skips, destinations, errors in context, the readable log);
     # --no-quiet undoes that while --print still reports the final path.
     cmd += ["-o", out_template, "--print", "after_move:filepath:%(filepath)s", "--no-quiet"]
+    if item.extra.get("force"):            # "Download again" on something we have
+        cmd += ["--force-overwrites"]
     return cmd
 
 
-def _cookies(s: Settings) -> list[str]:
-    if s.cookies_browser:
-        return ["--cookies-from-browser", s.cookies_browser]
-    if s.cookies_file:
-        return ["--cookies", s.cookies_file]
-    return []
+def _target(item: QueueItem, s: Settings) -> list[str]:
+    """The end of every command. `--` ends the options, so an address can
+    never be read as one, whatever it contains."""
+    return s.cookie_args() + ["--", item.url]
 
 
 def _tags_arg(tags: dict) -> list[str]:
@@ -46,8 +47,10 @@ def video_command(item: QueueItem, s: Settings, out_template: str, sponsorblock:
     """YouTube and generic-web video/audio downloads."""
     preset = config.QUALITY_PRESETS.get(item.quality) or config.QUALITY_PRESETS[config.DEFAULT_QUALITY]
     audio_only = bool(preset.get("audio_only"))
-    cmd = _prefix(out_template, ytdlp.runner_cmd())
+    cmd = _prefix(item, out_template, ytdlp.runner_cmd())
     cmd += ["-f", preset["format"]]
+    if preset.get("sort"):
+        cmd += ["-S", preset["sort"]]
     if audio_only:
         cmd += ["-x", "--audio-format", preset["audio_format"]]
     elif "merge_output_format" in preset:
@@ -72,19 +75,22 @@ def video_command(item: QueueItem, s: Settings, out_template: str, sponsorblock:
     # SponsorBlock "mark" needs chapters to be visible at all.
     if (s.embed_chapters or (sponsorblock and item.sponsorblock_mode == "mark")) and not audio_only:
         cmd += ["--embed-chapters"]
-    if s.use_archive:
+    if s.use_archive and not item.extra.get("force"):
         cmd += ["--download-archive", str(s.download_dir / "archive.txt")]
-    return cmd + _cookies(s) + [item.url]
+    return cmd + _target(item, s)
 
+
+# File systems limit a name to 255 bytes, not characters. `.180B` cuts by bytes
+# and leaves room for the id, extension and yt-dlp's own temporary suffixes.
 
 def youtube_command(item: QueueItem, s: Settings) -> list[str]:
-    return video_command(item, s, str(s.download_dir / "%(uploader)s/%(title)s [%(id)s].%(ext)s"))
+    return video_command(item, s, str(s.download_dir / "%(uploader).180B/%(title).180B [%(id)s].%(ext)s"))
 
 
 def web_command(item: QueueItem, s: Settings) -> list[str]:
     # <dir>/Web/<site>/<uploader>/<title> [<id>].<ext>
     out = s.download_dir / config.WEB_DIR / "%(extractor_key)s" / \
-        "%(uploader,channel,creator|Unknown)s" / "%(title)s [%(id)s].%(ext)s"
+        "%(uploader,channel,creator|Unknown).180B" / "%(title).150B [%(id).60B].%(ext)s"
     return video_command(item, s, str(out), sponsorblock=False)
 
 
@@ -107,7 +113,7 @@ def music_command(item: QueueItem, s: Settings) -> list[str]:
         title = safe_segment(tags.get("title") or item.title)
         name = f"{tags['track']:02d} - {title}" if tags.get("track") else title
     runner = ytdlp.runner_cmd()
-    cmd = _prefix(f"{folder}/{name}.%(ext)s", runner)
+    cmd = _prefix(item, str(Path(folder) / f"{name}.%(ext)s"), runner)
     cmd += ["-f", fmt["format"], "-x", "--audio-format", fmt["audio_format"], "--audio-quality", "0"]
     if runner:
         cmd += _tags_arg({**tags, "mode": mode, "cover_url": item.thumbnail,
@@ -120,7 +126,7 @@ def music_command(item: QueueItem, s: Settings) -> list[str]:
         if mode == "album":
             cmd += ["--split-chapters", "-o",
                     f"chapter:{folder}/%(section_number)02d - %(section_title)s.%(ext)s"]
-    return cmd + _cookies(s) + [item.url]
+    return cmd + _target(item, s)
 
 
 def podcast_command(item: QueueItem, s: Settings) -> list[str]:
@@ -128,7 +134,7 @@ def podcast_command(item: QueueItem, s: Settings) -> list[str]:
     # format selection / SponsorBlock) into <dir>/<show>/<title> [<tag>].<ext>.
     folder = s.download_dir / safe_segment(item.collection or "Podcasts")
     runner = ytdlp.runner_cmd()
-    cmd = _prefix(str(folder / podcast_filename(item.title, item.video_id, "%(ext)s")), runner)
+    cmd = _prefix(item, str(folder / podcast_filename(item.title, item.video_id, "%(ext)s")), runner)
     tags = item.extra.get("tags")
     if runner and tags and s.embed_metadata:
         artwork = item.extra.get("artwork")
@@ -140,7 +146,7 @@ def podcast_command(item: QueueItem, s: Settings) -> list[str]:
                           "square": False})
     elif s.embed_metadata:
         cmd += ["--embed-metadata"]
-    return cmd + _cookies(s) + [item.url]
+    return cmd + _target(item, s)
 
 
 _BUILDERS = {"podcast": podcast_command, "music": music_command, "web": web_command}

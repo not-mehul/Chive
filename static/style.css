@@ -517,9 +517,25 @@ input[type="search"]:focus { border-color: var(--text-mute); }
 
 /* already in the library — locked out of the queue */
 .video-card.downloaded {
-  cursor: not-allowed;
-  opacity: 0.62;
+  cursor: default;
 }
+.video-card.downloaded .thumb-wrap,
+.video-card.downloaded .card-title,
+.video-card.downloaded .card-meta { opacity: 0.62; }
+.card-again {
+  margin-top: 0.5rem;
+  padding: 0.25rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--input-bg);
+  color: var(--text-body);
+  font-family: var(--sans);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.card-again:hover { border-color: var(--text-mute); color: var(--text-high); }
+.card-again:focus-visible { outline: 2px solid var(--blossom); outline-offset: 2px; }
+.state-banner .card-again { margin-top: 0; }
 .video-card.downloaded:hover { border-color: var(--border-soft); }
 .video-card.downloaded .thumb-wrap img { filter: grayscale(0.7) brightness(0.82); }
 .dl-badge {
@@ -1099,6 +1115,10 @@ input[list]::-webkit-calendar-picker-indicator {
   border-radius: 2px;
   font-size: 0.8125rem;
 }
+
+.state-banner { display: flex; align-items: center; gap: 1rem; }
+.state-banner[hidden] { display: none; }
+.state-banner span { flex: 1; overflow-wrap: anywhere; }
 
 /* --- channel search results --------------------------------------------- */
 

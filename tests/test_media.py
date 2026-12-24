@@ -133,7 +133,7 @@ class RunnerFinishTests(unittest.TestCase):
 
     def test_without_tags_or_ffmpeg_reports_the_file_as_is(self):
         info = {"filepath": "/nope.mp3", "title": "T", "duration": 3}
-        self.assertEqual(ytdlp_runner.finish(info, None, "ffmpeg")[0]["path"], "/nope.mp3")
+        self.assertEqual(ytdlp_runner.finish(info, None, "ffmpeg")[0]["path"], str(Path("/nope.mp3")))
         f = support.tmpdir() / "a.mp3"
         f.write_bytes(b"x")
         with mock.patch.object(ytdlp_runner, "_emit") as emit:

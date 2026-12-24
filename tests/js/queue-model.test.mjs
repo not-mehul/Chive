@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  applyQueueEvent, isIndeterminate, queueStats, queuedVideoIds, statusText,
+  applyQueueEvent, isIndeterminate, itemKey, queueStats, queuedKeys, statusText,
 } from "../../static/js/queue-model.js";
 
 const item = (id, status = "pending", extra = {}) => ({ id, video_id: `v-${id}`, status, ...extra });
@@ -63,9 +63,16 @@ test("non-queue events change nothing", () => {
   }
 });
 
-test("queuedVideoIds counts only active items", () => {
-  const ids = queuedVideoIds([item("a"), item("b", "downloading"), item("c", "paused"), item("d", "completed")]);
-  assert.deepEqual([...ids].sort(), ["v-a", "v-b", "v-c"]);
+test("queuedKeys counts only active items", () => {
+  const items = [item("a"), item("b", "downloading"), item("c", "paused"), item("d", "completed")];
+  assert.deepEqual([...queuedKeys(items)], items.slice(0, 3).map(itemKey));
+});
+
+test("an id is only the same item within its source, and a podcast's within its show", () => {
+  const key = (source, collection) => itemKey({ video_id: "1", source, collection });
+  assert.equal(new Set([key("youtube"), key("music"), key("web"), key("podcast", "A"), key("podcast", "B")]).size, 5);
+  assert.equal(key("music", "Album"), key("music", null));      // only podcasts are told apart by collection
+  assert.equal(key("podcast", null), key("podcast", "Podcasts"));   // the server's name for a missing show
 });
 
 test("queueStats", () => {

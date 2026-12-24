@@ -7,7 +7,7 @@ from unittest import mock
 import support
 from support import make_manager
 
-from chive import __version__, api, podcasts, youtube, ytdlp
+from chive import __version__, api, config, podcasts, youtube, ytdlp
 from chive.api import allowed_hosts_for, create_app
 
 
@@ -90,6 +90,25 @@ class HealthTests(ApiTestCase):
         self.assertEqual(h["version"], __version__)
         self.assertEqual(h["yt_dlp_version"], "2026.01.01")
         self.assertIn("disk_free", h)
+
+    def test_youtube_support_is_read_from_yt_dlp(self):
+        def read(libs, js):
+            return ytdlp.read_youtube_support(
+                f"[debug] Optional libraries: {libs}\n[debug] JS runtimes: {js}\n[debug] Proxy map: {{}}\n")
+        self.assertEqual(read("certifi-1, yt_dlp_ejs-0.9.0", "deno-2.9.10"), ("deno-2.9.10", None))
+        self.assertIn("no JavaScript runtime", read("yt_dlp_ejs-0.9.0", "none")[1])
+        self.assertIn("no JavaScript runtime", read("yt_dlp_ejs-0.9.0", "deno-1.0.0 (unsupported)")[1])
+        self.assertIn("yt-dlp-ejs", read("sqlite3-3", "node-22.24.0")[1])
+        self.assertIn("too old", ytdlp.read_youtube_support("[debug] yt-dlp version 2024.1.1")[1])
+
+    def test_requirements_agree(self):
+        root = config.RUNNER_PATH.parent.parent
+        norm = lambda text: text.replace("'", '"')
+        for name in ("requirements.txt", "pyproject.toml"):
+            text = norm((root / name).read_text(encoding="utf-8"))
+            for req in config.YTDLP_REQUIREMENTS:
+                self.assertIn(req, text, name)
+        self.assertEqual(tuple(ytdlp.update_command()[-2:]), config.YTDLP_REQUIREMENTS)
 
     def test_versions_are_cached(self):
         ytdlp.invalidate_versions()

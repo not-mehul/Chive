@@ -138,6 +138,16 @@ def make_image(path: Path, size: str = "640x360") -> Path:
     return path
 
 
+def make_video(path: Path, seconds: int = 1) -> Path:
+    """A real test-pattern video with sound, in the container its name says."""
+    codecs = {".webm": ["-c:v", "libvpx", "-c:a", "libopus"], ".mp4": ["-c:v", "mpeg4", "-c:a", "aac"]}[path.suffix]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi",
+                    "-i", f"testsrc=size=320x240:rate=10:duration={seconds}", "-f", "lavfi",
+                    "-i", f"sine=duration={seconds}", *codecs, str(path)], check=True)
+    return path
+
+
 def probe(path) -> dict:
     """ffprobe: {"tags": {...lowercased}, "streams": [(type, codec, attached_pic)], "duration": s}."""
     import json

@@ -92,33 +92,41 @@ SPONSORBLOCK_CATEGORIES = frozenset(SPONSORBLOCK_LABELS)
 # intact and labels the segments as chapters for skip-aware players.
 SPONSORBLOCK_MODES = ("remove", "mark")
 
+# The best video and audio; each preset's "sort" says what best means. Resolution
+# comes first, so MP4 only decides between equals: 4K is often WebM only. A sort
+# (unlike a [height<=…] filter) also copes with files whose size is unknown.
+VIDEO_FORMAT = "bv*+ba/b"
+
 # Ordered: the UI's quality control lists presets in this order.
 QUALITY_PRESETS: dict[str, dict[str, Any]] = {
     "4k": {
         "label": "4K",
         "hint": "Up to 2160p MP4 — large files, sharpest fidelity.",
-        "format": "bv*[height<=2160][ext=mp4]+ba[ext=m4a]/bv*[height<=2160]+ba/b[height<=2160]",
+        "format": VIDEO_FORMAT,
+        "sort": "res:2160,fps,ext:mp4:m4a",
         "merge_output_format": "mp4",
         "audio_only": False,
     },
     "1080p": {
         "label": "1080p",
         "hint": "1080p MP4 — the default. Balance of fidelity and disk.",
-        "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]",
+        "format": VIDEO_FORMAT,
+        "sort": "res:1080,fps,ext:mp4:m4a",
         "merge_output_format": "mp4",
         "audio_only": False,
     },
     "720p": {
         "label": "720p",
         "hint": "720p MP4 — modest file size, still legible on TV.",
-        "format": "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]",
+        "format": VIDEO_FORMAT,
+        "sort": "res:720,fps,ext:mp4:m4a",
         "merge_output_format": "mp4",
         "audio_only": False,
     },
     "m4a": {
         "label": "M4A",
         "hint": "M4A audio container, AAC stream. No transcode where possible.",
-        "format": "ba[ext=m4a]/ba",
+        "format": "ba[ext=m4a]/ba/b",
         "audio_only": True,
         "audio_format": "m4a",
     },
@@ -131,6 +139,15 @@ QUALITY_PRESETS: dict[str, dict[str, Any]] = {
     },
 }
 DEFAULT_QUALITY = "1080p"
+
+# What pip installs for yt-dlp: its optional libraries (one of them solves
+# YouTube's JavaScript challenges) and Deno, which runs that JavaScript. Deno is
+# only packaged for these systems; elsewhere it has to be installed separately.
+YTDLP_REQUIREMENTS = (
+    "yt-dlp[default]>=2025.11.12",
+    'deno>=2.3.0; (sys_platform == "win32" and platform_machine == "AMD64") or sys_platform == "darwin"'
+    ' or (sys_platform == "linux" and (platform_machine == "x86_64" or platform_machine == "aarch64"))',
+)
 # Podcast episodes are downloaded as published; they carry no quality preset.
 PODCAST_QUALITY = "original"
 

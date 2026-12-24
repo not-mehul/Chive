@@ -50,6 +50,20 @@ class ScrapeTests(unittest.TestCase):
         youtube.scrape_channel("http://other", 1, 50)
         self.assertEqual(self.run.call_count, 2)
 
+    def test_dates_are_requested_and_marked_approximate(self):
+        self.entries[1].pop("upload_date")
+        page = youtube.scrape_channel("http://chan", 1, 50, ignore_shorts=False)
+        args = self.run.call_args.args[0]
+        self.assertEqual(args[args.index("--extractor-args") + 1], "youtubetab:approximate_date")
+        self.assertEqual((page["videos"][0]["date_approx"], page["videos"][1]["date_approx"]), (True, False))
+
+    def test_cookies_are_used_and_cached_separately(self):
+        cookies = ["--cookies", "/c.txt"]
+        youtube.scrape_channel("http://chan", 1, 50)
+        youtube.scrape_channel("http://chan", 1, 50, cookies=cookies)
+        self.assertEqual(self.run.call_count, 2)
+        self.assertEqual(self.run.call_args.args[0][-4:], [*cookies, "--", "http://chan"])
+
     def test_title_filter_spans_whole_channel(self):
         page = youtube.scrape_channel("http://chan", 1, 50, ignore_shorts=False,
                                       filters={"query": "title 11"})
@@ -191,6 +205,18 @@ class PodcastTests(unittest.TestCase):
         self.assertEqual(eps["Ep 1: Hello"]["thumbnail"], "http://art/show.jpg")
         self.assertEqual(eps["Ep 2: World"]["thumbnail"], "http://art/ep2.jpg")
 
+    def test_feed_links_must_be_web_links(self):
+        rss = (b'<rss xmlns:i="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>T</title>'
+               b'<i:image href="//host/share.jpg"/>'
+               b'<item><title>opt</title><enclosure url="--config-locations=x"/></item>'
+               b'<item><title>file</title><enclosure url="file:///etc/passwd"/></item>'
+               b'<item><title>ok</title><enclosure url="HTTPS://cdn/a.mp3"/><i:image href="/local.jpg"/></item>'
+               b'</channel></rss>')
+        feed = podcasts.parse_feed(rss)
+        self.assertEqual([e["title"] for e in feed["episodes"]], ["ok"])
+        self.assertIsNone(feed["artwork"])
+        self.assertIsNone(feed["episodes"][0]["thumbnail"])
+
     def test_bad_feeds(self):
         with self.assertRaisesRegex(RuntimeError, "parse"):
             podcasts.parse_feed(b"<not xml")
@@ -233,6 +259,11 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(library.safe_segment("  ..dots.. "), "dots")
         self.assertEqual(library.safe_segment(""), "untitled")
         self.assertEqual(len(library.safe_segment("x" * 500)), 120)
+        # Cut by bytes, never inside a character, and usable once decorated.
+        long = library.podcast_filename("長い題名" * 60, "guid", "mp3")
+        self.assertTrue(long.startswith("長い題名長い"))
+        self.assertLess(len((long + ".part-Frag1234.part").encode()), 255)
+        self.assertEqual(library.safe_segment("é" * 90), "é" * 90)       # short enough: unchanged
 
     def test_video_ids_and_archive(self):
         d = support.tmpdir()

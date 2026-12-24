@@ -148,7 +148,9 @@ def main() -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # for chive.tagging
     import yt_dlp
     from yt_dlp.postprocessor.common import PostProcessor
+    from yt_dlp.postprocessor.embedthumbnail import EmbedThumbnailPP
     from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+    from yt_dlp.utils import PostProcessingError
 
     argv, chive_tags = pop_chive_tags(sys.argv[1:])
     parsed = yt_dlp.parse_options(argv)
@@ -189,8 +191,22 @@ def main() -> int:
         def run(self, info):
             ffmpeg = FFmpegPostProcessor(self._downloader)
             for f in finish(info, chive_tags, ffmpeg.executable if ffmpeg.available else None):
-                _emit("[YTFILE] " + json.dumps(f, ensure_ascii=False))
+                _emit("[YTFILE] " + json.dumps(f))
             return [], info
+
+    embed_thumbnail = EmbedThumbnailPP.run
+
+    def embed_if_possible(self, info):
+        """yt-dlp fails the whole download when the thumbnail can't be embedded
+        (WebM doesn't take one). The file is fine, so only say so."""
+        try:
+            return embed_thumbnail(self, info)
+        except PostProcessingError as exc:
+            _emit(f"[chive] the thumbnail could not be embedded ({exc}) — the download itself is fine")
+            leftovers = [t["filepath"] for t in info.get("thumbnails") or [] if t.get("filepath")]
+            return [] if self._already_have_thumbnail else leftovers, info
+
+    EmbedThumbnailPP.run = embed_if_possible
 
     with yt_dlp.YoutubeDL(opts) as ydl:
         ydl.add_post_processor(ChivePlanPP(), when="before_dl")

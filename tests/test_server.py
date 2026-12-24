@@ -1,0 +1,78 @@
+"""The real server process: stopping it must stop its downloads."""
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+
+import support
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@unittest.skipIf(os.name == "nt", "POSIX signals")
+class SignalTests(unittest.TestCase):
+    def setUp(self):
+        self.media = support.MediaServer()
+        self.addCleanup(self.media.close)
+        self.media.delay = 0.2
+        self.url = self.media.add("slow.mp3", 8 * 1024 * 1024)
+
+    def _post(self, path, body):
+        req = urllib.request.Request(self.base + path, json.dumps(body).encode(),
+                                     {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.load(resp)
+
+    def _up(self):
+        try:
+            with urllib.request.urlopen(self.base + "/api/queue", timeout=2):
+                return True
+        except OSError:
+            return False
+
+    def _downloads(self, group_of):
+        """Pids of runner processes started by the server."""
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout
+        return [int(pid) for pid, ppid in (ln.split() for ln in out.splitlines()) if int(ppid) == group_of]
+
+    def _stop_with(self, *signals):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.base = f"http://127.0.0.1:{port}"
+        d = support.tmpdir()
+        server = subprocess.Popen(
+            [sys.executable, "server.py"], cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={**os.environ, "CHIVE_PORT": str(port), "CHIVE_STATE_DIR": str(d / "state"),
+                 "CHIVE_DOWNLOAD_DIR": str(d / "dl")})
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        support.wait_for(self._up, timeout=30)
+        self._post("/api/queue/add", {"source": "podcast", "videos": [
+            {"video_id": "s", "url": self.url, "title": "Slow", "collection": "Show"}]})
+        self._post("/api/queue/start", {})
+        (child,) = support.wait_for(lambda: self._downloads(server.pid), timeout=30)
+        support.wait_for(lambda: list((d / "dl").rglob("*.part")), timeout=30)
+        for sig in signals:
+            server.send_signal(sig)
+            time.sleep(0.05)
+        server.wait(timeout=20)
+        with self.assertRaises(ProcessLookupError):       # no orphan left behind
+            os.kill(child, 0)
+
+    def test_closing_the_terminal_stops_downloads(self):
+        self._stop_with(signal.SIGHUP, signal.SIGHUP)     # a terminal may send it twice
+
+    def test_sigterm_stops_downloads(self):
+        self._stop_with(signal.SIGTERM)
+
+
+if __name__ == "__main__":
+    unittest.main()

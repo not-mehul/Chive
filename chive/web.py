@@ -3,6 +3,7 @@ SoundCloud, news sites, …) — a single video or a playlist of them."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 from urllib.parse import urlparse
 
@@ -33,12 +34,12 @@ def _card(e: dict[str, Any], page_url: str, single: bool) -> dict[str, Any]:
     }
 
 
-def resolve(text: str) -> dict[str, Any]:
+def resolve(text: str, cookies: Sequence[str] = ()) -> dict[str, Any]:
     """Cards for any supported URL. Raises ValueError/RuntimeError."""
     url = require_url(text)
     entries = ytdlp.run_json_lines(
         ["--flat-playlist", "--dump-json", "--no-warnings", "--ignore-no-formats-error",
-         "--playlist-items", f"1:{config.RESOLVE_LIMIT}", url],
+         "--playlist-items", f"1:{config.RESOLVE_LIMIT}", *cookies, "--", url],
         timeout=config.SCRAPE_TIMEOUT, what="lookup")
     entries = [e for e in entries if e.get("id") is not None]
     if not entries:

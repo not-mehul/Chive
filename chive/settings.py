@@ -204,6 +204,14 @@ class Settings:
                 changed[key] = _jsonable(value)
         return changed
 
+    def cookie_args(self) -> list[str]:
+        """yt-dlp options for the chosen cookies: for downloads and lookups."""
+        if self.cookies_browser:
+            return ["--cookies-from-browser", self.cookies_browser]
+        if self.cookies_file:
+            return ["--cookies", self.cookies_file]
+        return []
+
     def push_history(self, url: str) -> bool:
         url = (url or "").strip()
         if not url:

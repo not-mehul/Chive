@@ -3,6 +3,53 @@
 All notable changes to Chive are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] — 2026-12-24
+
+Run `pip install -r requirements.txt` again when updating: YouTube now needs
+yt-dlp's optional libraries and Deno, a JavaScript runtime (about 40 MB).
+
+### Added
+- Upload dates (approximate, marked ≈) for YouTube, so the date filter works.
+- *Engine & storage* shows the JavaScript runtime and says when something
+  YouTube needs is missing; **Update yt-dlp** installs it.
+- Cookies are also used for lookups, so private lists can be browsed.
+
+### Changed
+- Resolution decides before container: 4K no longer falls back to 1080p when
+  the 4K version is WebM only.
+- Items are identified by source as well as id. A video saved from YouTube can
+  also be fetched as music, and shows that number their episodes 1, 2, 3 no
+  longer block each other.
+
+### Fixed
+- Direct links to media files, vertical videos and videos without a small
+  enough version no longer fail with "Requested format is not available".
+- Long titles in Japanese, Chinese and similar scripts can be saved.
+- WebM downloads are no longer marked failed because of their thumbnail.
+- Non-Latin file names are read correctly on Windows.
+
+## [1.1.1] — 2026-12-24
+
+### Security
+- Links from podcast feeds, sites and saved state are checked before they
+  reach yt-dlp. Updating is recommended for everyone.
+
+### Added
+- **Download again** on anything marked "In library".
+
+### Fixed
+- Following a podcast no longer brings back episodes you deleted or removed.
+- One broken feed no longer stops the other followed shows from being checked.
+- "In library" only counts files that are really in the current download
+  folder (or, when it is in use, listed in the download archive).
+- When disk space runs out the queue goes on hold instead of failing every
+  waiting item.
+- A damaged `state.json` or library index is set aside and the last backup is
+  restored, with a message, instead of being silently replaced.
+- Closing the terminal stops running downloads (macOS, Linux).
+- An unexpected error fails the item instead of leaving it "downloading" and
+  blocking the queue.
+
 ## [1.1.0] — 2026-10-22
 
 ### Added

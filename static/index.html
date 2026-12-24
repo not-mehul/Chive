@@ -65,6 +65,10 @@
         <button type="button" role="tab" id="tab-library" data-view="library" aria-selected="false" aria-controls="view-library" tabindex="-1">Library <span class="tab-count mono" id="library-count"></span></button>
       </nav>
       <div class="disk-banner" id="disk-banner" hidden></div>
+      <div class="disk-banner state-banner" id="state-banner" role="alert" hidden>
+        <span id="state-banner-text"></span>
+        <button type="button" class="card-again" id="state-banner-close">Dismiss</button>
+      </div>
     </header>
 
     <div id="view-archive" role="tabpanel" aria-labelledby="tab-archive">
@@ -324,7 +328,7 @@
       </p>
       <p class="footer-meta">
         <span class="brand-mini">Chive</span>
-        <span class="mono" id="app-version">v1.1.0</span>
+        <span class="mono" id="app-version">v1.2.0</span>
         · ar·chive everything, snip the fluff.
       </p>
     </footer>
@@ -533,6 +537,7 @@
               <span class="engine-tool" id="engine-ytdlp">yt-dlp <span class="mono" id="ytdlp-ver">—</span></span>
               <button type="button" class="btn btn-ghost btn-mini" id="update-ytdlp">Update yt-dlp</button>
               <span class="engine-tool" id="engine-ffmpeg">ffmpeg <span class="mono" id="ffmpeg-ver">—</span></span>
+              <span class="engine-tool" id="engine-js" title="The JavaScript runtime yt-dlp uses for YouTube">JS <span class="mono" id="js-ver">—</span></span>
               <span class="spacer"></span>
               <span class="engine-tool mono" id="disk-readout"></span>
             </div>
