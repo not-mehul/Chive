@@ -20,6 +20,17 @@ const server = spawn(PYTHON, ["server.py"], { cwd: ROOT, stdio: "ignore", env: {
   CHIVE_PORT: String(PORT), CHIVE_STATE_DIR: join(sandbox, "state"), CHIVE_DOWNLOAD_DIR: join(sandbox, "dl") } });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Wait until `check` holds: for things that happen outside the page. */
+async function until(check, what) {
+  for (let i = 0; i < 100; i++) { if (await check()) return; await sleep(50); }
+  throw new Error(`gave up waiting for ${what}`);
+}
+/** A promise the test opens by hand, to hold an answer back. */
+function gate() {
+  let open;
+  const opened = new Promise((r) => { open = r; });
+  return { opened, open };
+}
 const video = (id, extra = {}) => ({ video_id: id, url: `https://site/${id}`, title: `Video ${id}`, duration: 60, ...extra });
 const queued = (id, status, extra = {}) => ({ id: `q-${id}`, video_id: id, source: "youtube", title: `Video ${id}`,
   status, quality: "1080p", progress: 0, extra: {}, ...extra });
@@ -60,26 +71,33 @@ async function open(browser) {
 }
 
 const tests = {
-  async "an answer that arrives after switching mode is ignored"({ page, on, fetchSource }) {
-    await on("/api/scrape", async () => { await sleep(500); return listing([video("a")]); });
+  async "an answer that arrives after switching mode is ignored"({ page, on, fetchSource, requests }) {
+    const answer = gate();
+    await on("/api/scrape", async () => { await answer.opened; return listing([video("a")]); });
     await fetchSource("@chan");
+    await until(() => requests.length, "the lookup");
     await page.click('#mode-seg button[data-mode="podcast"]');
-    await sleep(900);
+    answer.open();
+    await sleep(500);
     assert.equal(await page.locator(".video-card").count(), 0);
+    assert.ok(await page.locator("#grid-section").isHidden());
     assert.ok(await page.locator("#scrape-btn").isEnabled());
   },
 
-  async "the title filter shows the results for what was typed last"({ page, on, fetchSource }) {
+  async "the title filter shows the results for what was typed last"({ page, on, fetchSource, requests }) {
+    const slow = gate();
     await on("/api/scrape", async ({ query }) => {
-      if (query === "slow") await sleep(1200);
+      if (query === "slow") await slow.opened;
       return listing([video(query || "all")], { filtered: !!query, total: 1, total_pages: 1 });
     });
     await fetchSource("@chan");
     await page.waitForSelector(".video-card");
     await page.fill("#grid-filter", "slow");
-    await sleep(450);
+    await until(() => requests.some((q) => q.query === "slow"), "the first lookup");
     await page.fill("#grid-filter", "fast");
-    await sleep(1600);
+    await page.waitForSelector('.video-card:has-text("Video fast")');
+    slow.open();
+    await sleep(500);
     assert.match(await page.locator(".video-card").innerText(), /Video fast/);
   },
 
@@ -156,25 +174,28 @@ const tests = {
     assert.equal(await page.locator("#active-filters button").count(), 2);
     await page.click('#active-filters button:has-text("views")');
     await page.waitForFunction(() => document.querySelectorAll("#active-filters button").length === 1);
-    await sleep(100);
-    const last = requests.filter((r) => r.path === "/api/scrape").at(-1);
+    const lookups = () => requests.filter((q) => q.path === "/api/scrape");
+    await until(() => lookups().length === 4, "the filtered lookup");
+    const last = lookups().at(-1);
     assert.deepEqual([last.sort, last.duration_min, last.views_min], ["oldest", "600", undefined]);
     await fetchSource("@two");
-    await sleep(200);
-    const next = requests.filter((r) => r.path === "/api/scrape").at(-1);
+    await until(() => lookups().length === 5, "the next channel's lookup");
+    const next = lookups().at(-1);
     assert.deepEqual([next.url, next.sort, next.duration_min], ["@two", "newest", undefined]);
     assert.equal(await page.locator("#sort-select").inputValue(), "newest");
     assert.ok(await page.locator("#active-filters").isHidden());
   },
 
   async "a quick second change keeps the first one"({ page, on, fetchSource, requests }) {
-    await on("/api/scrape", async ({ sort }) => { if (sort !== "newest") await sleep(400); return listing([video("a")]); });
+    const sorted = gate();
+    await on("/api/scrape", async ({ sort }) => { if (sort !== "newest") await sorted.opened; return listing([video("a")]); });
     await fetchSource("@chan");
     await page.waitForSelector(".video-card");
     await page.selectOption("#sort-select", "longest");
     await page.click('label[for="ignore-shorts"]');
-    await sleep(700);
-    const last = requests.filter((r) => r.path === "/api/scrape").at(-1);
+    await until(() => requests.length === 3, "both changes to be asked for");
+    sorted.open();
+    const last = requests.at(-1);
     assert.deepEqual([last.sort, last.ignore_shorts], ["longest", false]);
   },
 
@@ -218,7 +239,7 @@ const tests = {
     await page.waitForFunction(() => document.querySelectorAll(".lib-card").length === 120);
     await page.click('.lib-card[data-path="f100"] .lib-action.danger');
     await page.waitForSelector('.lib-card[data-path="f100"]', { state: "detached" });
-    await sleep(100);
+    await page.waitForFunction(() => document.activeElement.closest(".lib-card"));
     assert.equal(await page.locator(".lib-card").count(), 120);
     assert.equal(await page.locator("#library-count").innerText(), "149");
     assert.equal(await focused(), "f101:Delete from disk");
