@@ -196,11 +196,24 @@ class MusicResolveTests(unittest.TestCase):
                          ("search", "album", "Daft Punk", "Discovery"))
 
     def test_single_video_with_chapters_is_an_album(self):
-        r, _ = self.run_with([{"id": "a", "title": "Album", "uploader": "Band - Topic", "upload_date": "20190101",
+        r, _ = self.run_with([{"id": "a", "title": "Album", "uploader": "Band - Topic", "upload_date": "20190101", "release_date": "19991231",
                                "chapters": [{}, {}, {}], "webpage_url": "https://y/a"}], "https://y/a")
         v = r["videos"][0]
         self.assertEqual((r["kind"], v["music_mode"], v["chapters"], v["artist"], v["year"]),
-                         ("single", "album", 3, "Band", "2019"))
+                         ("single", "album", 3, "Band", "1999"))
+
+    def test_the_upload_year_is_not_the_release_year(self):
+        r, _ = self.run_with([{"id": "a", "title": "Album (1973)", "upload_date": "20190101"}], "https://y/a")
+        self.assertIsNone(r["videos"][0]["year"])
+
+    def test_a_list_that_is_cut_short_says_so(self):
+        entries = [{"id": str(i), "title": f"T{i}", "url": f"https://y/{i}", "_type": "url"} for i in range(4)]
+        for module in (music, web):
+            for limit, capped in ((3, True), (4, False)):
+                with mock.patch.object(ytdlp, "run_json_lines", return_value=entries) as run:
+                    r = module.resolve("https://y/list", limit=limit)
+                self.assertIn(f"1:{limit + 1}", run.call_args.args[0])
+                self.assertEqual((len(r["videos"]), r["capped"]), (limit, capped))
 
     def test_single_video_without_chapters_is_a_track(self):
         r, _ = self.run_with([{"id": "a", "title": "Song"}], "https://y/a")

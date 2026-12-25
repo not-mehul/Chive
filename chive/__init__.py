@@ -1,8 +1,9 @@
 """Chive (ar·chive) — archive YouTube channels and podcasts locally.
 
-Snip the fluff, keep the good stuff. `server.py` at the repository root is the
-entry point; this package holds the bridge:
+Snip the fluff, keep the good stuff. This package holds the bridge; `python
+server.py`, `python -m chive` and the installed `chive` command all start it:
 
+    __main__       starting and stopping the server
     config         environment, paths and fixed constants
     settings       the user's persisted preferences (validated)
     models         the queue item record
@@ -24,4 +25,4 @@ entry point; this package holds the bridge:
     api            the Flask app (JSON + Server-Sent Events)
 """
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"

@@ -53,6 +53,8 @@ def video_command(item: QueueItem, s: Settings, out_template: str, sponsorblock:
         cmd += ["-S", preset["sort"]]
     if audio_only:
         cmd += ["-x", "--audio-format", preset["audio_format"]]
+        if preset.get("audio_quality"):
+            cmd += ["--audio-quality", preset["audio_quality"]]
     elif "merge_output_format" in preset:
         cmd += ["--merge-output-format", preset["merge_output_format"]]
     if sponsorblock and item.sponsorblock:

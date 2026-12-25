@@ -3,6 +3,41 @@
 All notable changes to Chive are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] — 2026-12-24
+
+### Added
+- Filters in use are shown as tags you can remove, and the Filters button
+  counts them.
+- **List more** in Music and Any site, for lists of more than 300 items. They
+  used to stop there without saying so.
+- `pip install .` works and adds a `chive` command.
+
+### Changed
+- Fetching a channel starts without the last one's sorting and filters.
+- "Oldest" goes by date across a channel's videos, livestreams and Shorts.
+- Albums are no longer tagged with the upload year. If the site doesn't give
+  the release year, the tag is left out.
+- The MP3 preset really is 192 kbps.
+- An automatic podcast check no longer restarts a queue you put on hold.
+- Text has enough contrast in both themes, and every field has a label.
+
+### Fixed
+- Switching mode or typing quickly no longer shows results from an earlier
+  lookup, or queues them as the wrong type.
+- Cards follow the queue: a finished video says "In library", and an unqueued
+  one no longer says "queued". A file deleted in the Library can be queued
+  again right away.
+- Keyboard focus stays put when you queue, pause, remove or delete something.
+- Deleting in the Library keeps your place, and the tab's count is right.
+- If the next page fails to load, the page number no longer moves on.
+- Pausing just as a download finishes no longer marks it paused, and removing
+  an item just as it starts really removes it.
+- Starting Chive when the port is in use explains what to do, and no longer
+  risks overwriting the running one's queue.
+- Chive checks for ffprobe as well as ffmpeg and says so on the main page when
+  either is missing. Without ffprobe, videos with SponsorBlock segments
+  downloaded and then failed.
+
 ## [1.2.0] — 2026-12-24
 
 Run `pip install -r requirements.txt` again when updating: YouTube now needs

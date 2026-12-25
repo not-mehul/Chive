@@ -281,6 +281,18 @@ class SubscriptionTests(unittest.TestCase):
         self.assertTrue(auto.due(now=time.time() + 7 * 3600))
         self.m.pause()
 
+    def test_auto_sync_respects_hold(self):
+        subscriptions.follow(self.m, "https://a/feed", "Show", since="20250101")
+        self.m.update_settings({"podcast_sync_hours": 6})
+        self.m.start()
+        self.m.pause()                                                    # Hold
+        q = self.m.listen()
+        with mock.patch.object(podcasts, "load_feed", return_value=_feed(("n1", "20250301"))):
+            self.assertEqual(subscriptions.AutoSync(self.m).run_once()["added"], 1)
+        self.assertFalse(self.m.is_running())
+        events = [json.loads(q.get_nowait()) for _ in range(q.qsize())]
+        self.assertTrue(any("on hold" in e.get("message", "") for e in events if e["type"] == "notice"))
+
 
 class ManagerLibraryTests(unittest.TestCase):
     def test_ids_follow_the_files(self):
@@ -390,6 +402,18 @@ class LibraryApiTests(unittest.TestCase):
         self.assertFalse((self.m.download_dir / "loose.mp3").exists())
         self.assertEqual(self.client.post("/api/library/delete", json={"path": "loose.mp3"}).status_code, 404)
         self.assertEqual(self.client.post("/api/library/delete", json={"path": "../x.mp3"}).status_code, 400)
+        # The page hears which item is gone, once none of its files are left.
+        paths = [self.m.download_dir / "Music" / "A" / f"{n}.mp3" for n in (1, 2)]
+        paths[0].parent.mkdir(parents=True)
+        for p in paths:
+            p.write_bytes(b"x")
+        self.m.library.record(self.m.download_dir, [{"path": str(p)} for p in paths],
+                              {"source": "music", "video_id": "alb", "collection": "A"})
+        q = self.m.listen()
+        for p in paths:
+            self.client.post("/api/library/delete", json={"path": p.relative_to(self.m.download_dir).as_posix()})
+        gone = [json.loads(q.get_nowait()).get("gone") for _ in range(q.qsize())]
+        self.assertEqual(gone, [None, {"source": "music", "video_id": "alb", "collection": "A"}])
         # Deleting must be a same-origin JSON request like every other write.
         self.assertEqual(self.client.post("/api/library/delete", data={"path": "x"}).status_code, 415)
 

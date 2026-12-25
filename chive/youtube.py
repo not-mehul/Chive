@@ -89,9 +89,17 @@ def _key_asc(field: str):
 
 
 def sort_videos(videos: list[dict[str, Any]], sort: str) -> list[dict[str, Any]]:
-    """Incoming order is the channel's native newest-first order."""
+    """Incoming order is the channel's native newest-first order, except that
+    a channel lists its videos, then its streams, then its Shorts."""
     if sort == "oldest":
-        return list(reversed(videos))
+        # So go by date. Dates are coarse ("3 years ago"), so the reversed
+        # native order decides between equals; an undated video keeps its place
+        # by taking its neighbour's date.
+        dated, last = [], ""
+        for v in reversed(videos):
+            last = v.get("upload_date") or last
+            dated.append((last, v))
+        return [v for _, v in sorted(dated, key=lambda d: d[0])]
     keyed = {
         "longest": (_key_desc("duration"), True),
         "shortest": (_key_asc("duration"), False),

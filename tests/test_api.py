@@ -91,6 +91,11 @@ class HealthTests(ApiTestCase):
         self.assertEqual(h["yt_dlp_version"], "2026.01.01")
         self.assertIn("disk_free", h)
 
+    def test_health_reports_ffmpeg_and_ffprobe_separately(self):
+        with mock.patch.object(ytdlp.shutil, "which", side_effect=lambda name: None if name == "ffprobe" else name):
+            h = self.client.get("/api/health").get_json()
+        self.assertEqual((h["ffmpeg"], h["ffprobe"]), (True, False))
+
     def test_youtube_support_is_read_from_yt_dlp(self):
         def read(libs, js):
             return ytdlp.read_youtube_support(
@@ -223,6 +228,12 @@ class QueueEndpointTests(ApiTestCase):
             self.assertTrue(first.startswith(b'data: {"type": "snapshot"'))
         finally:
             r.close()
+
+
+    def test_a_client_that_leaves_early_leaves_no_listener(self):
+        before = len(self.m._listeners)
+        self.client.get("/api/events", buffered=False).close()          # never reads the stream
+        self.assertEqual(len(self.m._listeners), before)
 
 
 class SettingsEndpointTests(ApiTestCase):

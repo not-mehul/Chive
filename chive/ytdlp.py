@@ -67,6 +67,12 @@ def ffmpeg_available() -> bool:
     return shutil.which("ffmpeg") is not None
 
 
+def ffprobe_available() -> bool:
+    """ffmpeg's companion. It normally comes along, but some builds and manual
+    copies leave it out, and cutting SponsorBlock segments fails without it."""
+    return shutil.which("ffprobe") is not None
+
+
 def _probe(cmd: list[str]) -> str | None:
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=15)

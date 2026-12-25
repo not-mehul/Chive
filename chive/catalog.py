@@ -302,4 +302,6 @@ def delete(root: Path, rel: str, index: LibraryIndex) -> dict[str, Any]:
     archive_cleared = bool(vid) and _clear_archive(root, vid)
     _prune(root, p.parent)
     invalidate()
-    return {"removed": removed, "archive_cleared": archive_cleared}
+    item = {"source": entry.get("source") or guess_source(rel), "video_id": vid,
+            "collection": entry.get("collection")} if vid else None
+    return {"removed": removed, "archive_cleared": archive_cleared, "item": item}

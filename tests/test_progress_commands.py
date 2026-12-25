@@ -90,6 +90,21 @@ class ParseLineTests(unittest.TestCase):
         self.assertEqual(progress.summary(it), "[progress]  42.0% of 1.0 MiB at 1.0 MiB/s eta 00:01")
 
 
+class MissingFfmpegTests(unittest.TestCase):
+    def test_a_missing_program_is_explained(self):
+        for line, tool in (
+                ("ERROR: Postprocessing: Unable to determine video duration: ffprobe not found. Please install or "
+                 "provide the path using --ffmpeg-location", "ffprobe"),
+                ("ERROR: Postprocessing: ffprobe and ffmpeg not found. Please install or provide the path", "ffmpeg"),
+                ("ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting", "ffmpeg")):
+            it = make_item()
+            progress.apply_line(it, line)
+            self.assertEqual(it.message, progress.FFMPEG_INCOMPLETE.format(tool))
+        it = make_item()
+        progress.apply_line(it, "ERROR: Postprocessing: ffprobe exited with code 1")
+        self.assertIn("exited with code 1", it.message)
+
+
 class AggregateProgressTests(unittest.TestCase):
     """ytdlp_runner.progress_fields folds a video+audio pick into one figure."""
 
@@ -174,6 +189,7 @@ class CommandTests(unittest.TestCase):
     def test_audio_preset(self):
         cmd = commands.build_command(make_item(quality="mp3"), self.s)
         self.assertEqual(cmd[cmd.index("--audio-format") + 1], "mp3")
+        self.assertEqual(cmd[cmd.index("--audio-quality") + 1], "192K")         # what the hint promises
         self.assertNotIn("--merge-output-format", cmd)
         self.assertNotIn("--embed-chapters", cmd)
 

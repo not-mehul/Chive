@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test \"tests/js/*.test.mjs\"",
-    "test:e2e": "node tests/e2e/smoke.mjs"
+    "test:e2e": "node tests/e2e/smoke.mjs && node tests/e2e/ui-state.mjs"
   },
   "devDependencies": {
     "playwright": "1.56.1"

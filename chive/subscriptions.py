@@ -121,8 +121,9 @@ class AutoSync:
             return None
         result = sync(self.manager)
         if result["added"]:
-            self.manager.start()
-            self.manager.notify(f"New podcast episodes: {result['added']} queued")
+            held = not self.manager.start_unless_held()
+            self.manager.notify(f"New podcast episodes: {result['added']} queued"
+                                + (" — the queue is on hold" if held else ""))
         return result
 
     def _loop(self) -> None:

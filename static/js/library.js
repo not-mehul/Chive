@@ -2,13 +2,14 @@
 // plus the local podcast feeds for archived shows.
 
 import { getJSON, post } from "./api.js";
-import { $, ICONS, el, svgEl, toast } from "./dom.js";
+import { $, ICONS, el, svgEl, syncChildren, toast } from "./dom.js";
 import { fmtBytes, fmtDuration, plural } from "./format.js";
 import { closeModal, openModal } from "./modal.js";
 
 const PAGE = 60;
 const SOURCE_LABELS = { "": "All", youtube: "YouTube", podcast: "Podcasts", music: "Music", web: "Web", other: "Other" };
-const lib = { q: "", source: "", sort: "recent", items: [], total: 0, counts: {}, stale: true, token: 0 };
+const lib = { q: "", source: "", sort: "recent", items: [], total: 0, counts: {}, stale: true, token: 0,
+  show: PAGE };       // how many to list: grows with "Load more"
 
 const fileUrl = (rel) => `/api/library/file?path=${encodeURIComponent(rel)}`;
 
@@ -16,24 +17,39 @@ function isVisible() {
   return !$("#view-library").hidden;
 }
 
-/** Fetch a page; `reset` starts over (new search/filter/sort). */
-async function load(reset = true) {
+/** List the library. `show` is how many items; without it, as many as now, so
+ *  a refresh leaves you where you were. */
+async function load(show = lib.show) {
+  lib.show = show;
   const token = ++lib.token;
-  const offset = reset ? 0 : lib.items.length;
-  const params = new URLSearchParams({ q: lib.q, source: lib.source, sort: lib.sort, offset, limit: PAGE });
+  const params = new URLSearchParams({ q: lib.q, source: lib.source, sort: lib.sort, offset: 0, limit: show });
   let data;
   try {
     data = await getJSON(`/api/library?${params}`);
   } catch (err) {
-    toast(`Could not load the library: ${err.message}`, "error");
+    if (token === lib.token) toast(`Could not load the library: ${err.message}`, "error");
     return;
   }
   if (token !== lib.token) return;           // a newer request superseded this one
-  lib.items = reset ? data.items : lib.items.concat(data.items);
+  lib.items = data.items;
   lib.total = data.total;
   lib.counts = data.counts;
   lib.stale = false;
   render(data);
+}
+
+const inLibrary = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
+
+function setBadge(counts) {
+  $("#library-count").textContent = String(inLibrary(counts) || "");
+}
+
+/** Cards by path: an unchanged item keeps its card, with its image and focus. */
+let cards = new Map();
+function cardFor(it) {
+  const key = JSON.stringify(it);
+  const known = cards.get(it.path);
+  return known && known.key === key ? known : { key, node: card(it) };
 }
 
 function render(data) {
@@ -41,8 +57,9 @@ function render(data) {
   $("#lib-meta").textContent = lib.total === 1 ? "file" : "files";
   $("#lib-size").textContent = data.total_size ? fmtBytes(data.total_size) : "";
   renderSources();
-  const grid = $("#lib-grid");
-  grid.replaceChildren(...lib.items.map(card));
+  setBadge(lib.counts);
+  cards = new Map(lib.items.map((it) => [it.path, cardFor(it)]));
+  syncChildren($("#lib-grid"), Array.from(cards.values(), (c) => c.node));
   const empty = $("#lib-empty");
   empty.hidden = lib.items.length > 0;
   empty.textContent = lib.q || lib.source
@@ -55,14 +72,16 @@ function render(data) {
 
 function renderSources() {
   const box = $("#lib-sources");
-  const all = Object.values(lib.counts).reduce((a, b) => a + b, 0);
+  const all = inLibrary(lib.counts);
+  const hadFocus = box.contains(document.activeElement);
   box.replaceChildren(...Object.entries(SOURCE_LABELS)
     .filter(([id]) => id === "" || lib.counts[id])
     .map(([id, label]) => el("button", {
       type: "button", role: "radio", class: `chip${lib.source === id ? " active" : ""}`,
       "aria-checked": lib.source === id ? "true" : "false",
-      onclick: () => { lib.source = id; load(true); },
+      onclick: () => { lib.source = id; load(PAGE); },
     }, [label, el("span", { class: "chip-count mono" }, String(id ? lib.counts[id] : all))])));
+  if (hadFocus) box.querySelector(".active").focus();
 }
 
 function art(it) {
@@ -124,7 +143,12 @@ async function remove(it) {
   try {
     const r = await post("/api/library/delete", { path: it.path });
     toast(`Deleted ${plural(r.removed.length, "file")}.`);
-    load(true);
+    const ix = lib.items.findIndex((x) => x.path === it.path);
+    await load();
+    // Its card is gone: carry on from the one that took its place.
+    const left = $("#lib-grid").children;
+    const next = left[Math.min(ix, left.length - 1)];
+    (next ? next.querySelector(".lib-action.danger") : $("#lib-search")).focus({ preventScroll: true });
   } catch (err) {
     toast(err.message, "error");
   }
@@ -158,20 +182,19 @@ export function onLibraryChanged() {
   lib.stale = true;
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(async () => {
-    if (isVisible()) await load(true);
+    if (isVisible()) await load();
     else refreshCount();
   }, 400);
 }
 
 async function refreshCount() {
   try {
-    const d = await getJSON("/api/library?limit=1");
-    $("#library-count").textContent = d.total ? String(d.total) : "";
+    setBadge((await getJSON("/api/library?limit=1")).counts);
   } catch (e) { /* the badge is cosmetic */ }
 }
 
 export function showLibrary() {
-  if (lib.stale) load(true);
+  if (lib.stale) load();
 }
 
 export function focusLibrarySearch() {
@@ -183,10 +206,10 @@ export function initLibrary() {
   $("#lib-search").addEventListener("input", (e) => {
     lib.q = e.target.value;
     clearTimeout(timer);
-    timer = setTimeout(() => load(true), 250);
+    timer = setTimeout(() => load(PAGE), 250);
   });
-  $("#lib-sort").addEventListener("change", (e) => { lib.sort = e.target.value; load(true); });
-  $("#lib-more").addEventListener("click", () => load(false));
+  $("#lib-sort").addEventListener("change", (e) => { lib.sort = e.target.value; load(PAGE); });
+  $("#lib-more").addEventListener("click", () => load(lib.items.length + PAGE));
   $("#player-close").addEventListener("click", () => closeModal($("#player-modal")));
   refreshCount();
 }

@@ -144,6 +144,7 @@ def create_app(manager: QueueManager,
             "js_runtime": js_runtime,
             "youtube_problem": youtube_problem,
             "ffmpeg": ytdlp.ffmpeg_available(),
+            "ffprobe": ytdlp.ffprobe_available(),
             "ffmpeg_version": ytdlp.ffmpeg_version(),
             "download_dir": str(dl_dir),
             "disk_free": free,
@@ -237,7 +238,9 @@ def create_app(manager: QueueManager,
 
     def _resolved(resolver, text, source):
         try:
-            result = resolver(text, cookies=manager.settings_copy().cookie_args())
+            more = _body().get("more") is True
+            result = resolver(text, cookies=manager.settings_copy().cookie_args(),
+                              limit=config.RESOLVE_MAX if more else config.RESOLVE_LIMIT)
         except ValueError as exc:
             return _error(str(exc), 400)
         except RuntimeError as exc:
@@ -245,6 +248,7 @@ def create_app(manager: QueueManager,
         have = manager.downloaded_ids(source)
         for v in result["videos"]:
             v["downloaded"] = v.get("video_id") in have
+        result["can_list_more"] = bool(result.get("capped")) and not more
         return jsonify(result)
 
     @app.post("/api/music/resolve")
@@ -311,7 +315,7 @@ def create_app(manager: QueueManager,
             manager.download_dir, manager.library, query=a.get("q", ""),
             source=a.get("source") if a.get("source") in catalog.SOURCES else "",
             sort=sort, offset=_int_arg(a, "offset", 0, lo=0),
-            limit=_int_arg(a, "limit", 60, lo=1, hi=500)))
+            limit=_int_arg(a, "limit", 60, lo=1, hi=5000)))
 
     @app.route("/api/library/file", methods=["GET", "HEAD"])
     def api_library_file():
@@ -334,7 +338,10 @@ def create_app(manager: QueueManager,
             return _error("file not found", 404)
         except OSError as exc:
             return _error(f"could not delete: {exc}", 500)
-        manager.library_changed()
+        item = result.pop("item")
+        still_there = item and item["video_id"] in manager.library.ids(
+            manager.download_dir, item["source"], item["collection"])      # an album's other tracks
+        manager.library_changed(None if still_there else item)
         return jsonify({"ok": True, **result})
 
     @app.get("/api/library/shows")
@@ -489,13 +496,14 @@ def create_app(manager: QueueManager,
 
     @app.route("/api/events")
     def api_events():
-        listener = manager.listen()
-
         def stream():
-            snapshot = {"type": "snapshot", "items": manager.snapshot(),
-                        "running": manager.is_running()}
-            yield f"data: {json.dumps(snapshot, default=str)}\n\n".encode()
+            # Registered here, not above: a client that leaves before the stream
+            # starts never runs this, so nothing would unregister its listener.
+            listener = manager.listen()
             try:
+                snapshot = {"type": "snapshot", "items": manager.snapshot(),
+                            "running": manager.is_running()}
+                yield f"data: {json.dumps(snapshot, default=str)}\n\n".encode()
                 while True:
                     try:
                         yield f"data: {listener.get(timeout=15)}\n\n".encode()

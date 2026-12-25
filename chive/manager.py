@@ -60,6 +60,7 @@ class QueueManager:
         self._order: list[str] = []
         self._settings = Settings()
         self._running = False
+        self._held = False          # stopped on purpose, as opposed to never started
         self._shutting_down = False
         self._active_procs: dict[str, subprocess.Popen] = {}
         self._dispatched: set[str] = set()
@@ -228,6 +229,7 @@ class QueueManager:
             item = self._items.get(item_id)
             if not item or item.status == "downloading":
                 return False
+            # (A worker about to start this one checks that it is still here.)
             self._order.remove(item_id)
             del self._items[item_id]
             self._logs.pop(item_id, None)
@@ -282,6 +284,9 @@ class QueueManager:
             if not item:
                 return False
             proc = self._active_procs.get(item_id)
+            if proc is None and item.status == "downloading" and item_id in self._dispatched:
+                self._pausing.add(item_id)      # still launching: stopped as soon as it runs
+                return True
             if proc is None:
                 if item.status != "pending":
                     return False
@@ -315,13 +320,22 @@ class QueueManager:
 
     def start(self) -> None:
         with self._lock:
-            self._running = True
+            self._running, self._held = True, False
         self._wake.set()
         self._broadcast({"type": "state", "running": True})
 
+    def start_unless_held(self) -> bool:
+        """Start on Chive's own initiative: not if the user, or a full disk,
+        put the queue on hold. (Never started at all doesn't count as held.)"""
+        with self._lock:
+            if self._held:
+                return False
+        self.start()
+        return True
+
     def pause(self) -> None:
         with self._lock:
-            self._running = False
+            self._running, self._held = False, True
         self._broadcast({"type": "state", "running": False})
 
     def is_running(self) -> bool:
@@ -464,11 +478,12 @@ class QueueManager:
             self._listeners.append(q)
         return q
 
-    def library_changed(self) -> None:
-        """Files were added/removed outside a download (e.g. a library delete)."""
+    def library_changed(self, gone: dict[str, Any] | None = None) -> None:
+        """Files were added/removed outside a download (e.g. a library delete).
+        `gone` names an item that is no longer there at all."""
         with self._lock:
             self._dl_scan.clear()
-        self._broadcast({"type": "library"})
+        self._broadcast({"type": "library", **({"gone": gone} if gone else {})})
 
     def notify(self, message: str) -> None:
         """A user-facing notice (toast / desktop notification in the UI)."""
@@ -548,7 +563,7 @@ class QueueManager:
         rather than failing everything behind it one by one."""
         with self._lock:
             self._dispatched.discard(item.id)
-            already_held, self._running = not self._running, False
+            already_held, self._running, self._held = not self._running, False, True
         if already_held:        # another worker noticed first
             return
         self._broadcast({"type": "state", "running": False})
@@ -561,11 +576,15 @@ class QueueManager:
         if free is not None and free < config.DISK_HARD_MIN:
             self._hold_for_disk_space(item, free)
             return
-        self._begin_item_log(item)
-
         with self._lock:
+            if self._items.get(item.id) is not item or item.status != "pending":
+                # Removed or paused since it was picked: give the slot back.
+                self._dispatched.discard(item.id)
+                self._wake.set()
+                return
             item.status = "downloading"
             item.started_at = time.time()
+        self._begin_item_log(item)
         self._broadcast({"type": "update", "item": asdict(item)})
 
         cmd = self.build_command(item)
@@ -587,6 +606,9 @@ class QueueManager:
                 proc.stdout.close()
                 return
             self._active_procs[item.id] = proc
+            pause_now = item.id in self._pausing
+        if pause_now:
+            terminate_proc(proc)
 
         outcome = self._consume_output(item, proc, cmd)
         rc = proc.wait()
@@ -601,7 +623,7 @@ class QueueManager:
             self._log_line(item.id, "[chive] server shutting down — will resume on next launch")
             self._close_item_log(item.id)
             return
-        if paused:
+        if paused and rc != 0:          # with 0 it had finished before the pause arrived
             self._end_item(item, "paused", "Paused — partial file kept for resume")
         elif rc == 0 and outcome == progress.ARCHIVED:
             self._end_item(item, "completed", "Skipped — already in archive")
@@ -694,6 +716,7 @@ class QueueManager:
     def _fail_before_start(self, item: QueueItem, message: str) -> None:
         with self._lock:
             self._dispatched.discard(item.id)
+            self._pausing.discard(item.id)
         self._end_item(item, "failed", message)
         self._wake.set()
 
