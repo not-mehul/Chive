@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -161,6 +162,17 @@ def ffmpeg_duration(ffmpeg: str, path: str) -> float | None:
     return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else None
 
 
+def why_not(ffmpeg: str) -> str:
+    """Why yt-dlp thinks there is no ffmpeg, for the item's log."""
+    try:
+        r = subprocess.run([ffmpeg, "-bsfs"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return f"{ffmpeg} can't be started: {exc}"
+    return (f"{shutil.which(ffmpeg) or ffmpeg} stopped with exit code {r.returncode}: "
+            + " / ".join(r.stdout.strip().splitlines()[-3:]))
+
+
 def main() -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # for chive.tagging
     import yt_dlp
@@ -235,6 +247,7 @@ def main() -> int:
             return probe_duration(self, filepath, True)
         except PostProcessingError:
             if not self.available:
+                _emit("[chive] " + why_not(self._paths.get("ffmpeg") or "ffmpeg"))
                 if fatal:
                     raise PostProcessingError("ffmpeg not found") from None
                 return None

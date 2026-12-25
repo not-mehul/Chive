@@ -282,22 +282,24 @@ async function checkHealth() {
   try { h = await api("/api/health"); } catch (err) { return; }
   const warn = [];
   if (!h.yt_dlp) warn.push("yt-dlp");
-  if (!h.ffmpeg) warn.push("ffmpeg");
+  const broken = !h.ffmpeg && /doesn't start/.test(h.ffmpeg_problem || "");
+  if (!h.ffmpeg && !broken) warn.push("ffmpeg");
   // Only the standalone yt-dlp needs it; otherwise Chive manages with ffmpeg.
   if (!h.ffprobe && h.yt_dlp_source === "binary") warn.push("ffprobe (part of ffmpeg)");
   const hint = $("#env-hint");
-  hint.textContent = warn.length
-    ? `Missing: ${warn.join(" · ")}. Downloads can fail until it's installed. If you just installed it, restart Chive.`
-    : "yt-dlp and ffmpeg detected.";
+  const problems = [];
+  if (warn.length) problems.push(`Missing: ${warn.join(" · ")}. Downloads can fail until it's installed. If you just installed it, restart Chive.`);
+  if (broken) problems.push(`Downloads can fail: ${h.ffmpeg_problem}`);
+  hint.textContent = problems.join(" ") || "yt-dlp and ffmpeg detected.";
   const tools = $("#tools-banner");       // role=alert: only touch it when it changes
   if (tools.textContent !== hint.textContent) tools.textContent = hint.textContent;
-  tools.hidden = !warn.length;
-  hint.classList.toggle("is-error", warn.length > 0);
+  tools.hidden = !problems.length;
+  hint.classList.toggle("is-error", problems.length > 0);
   if (h.version) $("#app-version").textContent = "v" + h.version;
   if (h.disk_hard_min) state.diskHardMin = h.disk_hard_min;
   $("#ytdlp-ver").textContent = h.yt_dlp
     ? `${h.yt_dlp_version || "ok"}${h.yt_dlp_source === "binary" ? " · binary" : ""}` : "missing";
-  $("#ffmpeg-ver").textContent = h.ffmpeg ? (h.ffmpeg_version || "ok") : "missing";
+  $("#ffmpeg-ver").textContent = h.ffmpeg ? (h.ffmpeg_version || "ok") : (broken ? "doesn't start" : "missing");
   $("#update-ytdlp").disabled = !h.yt_dlp;
   $("#js-ver").textContent = h.js_runtime || "missing";
   const notes = [];

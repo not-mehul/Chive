@@ -21,7 +21,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import IO, Any
 
-from . import catalog, commands, config, library, music, podcasts, progress
+from . import catalog, commands, config, library, music, podcasts, progress, ytdlp
 from .models import FINISHED_STATUSES, SOURCES, QueueItem
 from .settings import Settings
 from .util import (
@@ -33,7 +33,6 @@ from .util import (
     is_web_url,
     load_json_safely,
     terminate_proc,
-    utf8_env,
 )
 
 _WINDOWS_CTRL_EXIT = (3221225786, -1073741510)   # 0xC000013A: CTRL_BREAK/CTRL_C
@@ -593,7 +592,7 @@ class QueueManager:
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
                 encoding="utf-8", errors="replace",
-                env=utf8_env(), **detached_popen_kwargs())
+                env=ytdlp.download_env(), **detached_popen_kwargs())
         except OSError as exc:
             msg = "yt-dlp not found on PATH" if isinstance(exc, FileNotFoundError) else str(exc)
             self._fail_before_start(item, msg)

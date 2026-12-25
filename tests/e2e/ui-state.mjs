@@ -238,6 +238,16 @@ const tests = {
     assert.ok(await page.locator("#list-more").isHidden());
   },
 
+  async "an ffmpeg that doesn't start is reported as such, not as missing"({ page, on }) {
+    await on("/api/health", () => ({ yt_dlp: true, yt_dlp_source: "module", ffmpeg: false, ffprobe: false,
+      ffmpeg_problem: "/x/ffmpeg doesn't start: no libavutil" }));
+    await page.reload();
+    await page.waitForSelector("#tools-banner:not([hidden])");
+    const said = await page.locator("#tools-banner").innerText();
+    assert.match(said, /x\/ffmpeg doesn't start: no libavutil/);
+    assert.doesNotMatch(said, /Missing/);
+  },
+
   async "deleting in the Library keeps your place, focus and the count"({ page, on, focused }) {
     let files = Array.from({ length: 150 }, (_, i) => ({ path: `f${i}`, title: `File ${i}`, size: 1, kind: "audio", source: "other" }));
     await on("/api/library", (_, url) => {

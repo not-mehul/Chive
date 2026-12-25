@@ -92,7 +92,8 @@ class HealthTests(ApiTestCase):
         self.assertIn("disk_free", h)
 
     def test_health_reports_ffmpeg_and_ffprobe_separately(self):
-        with mock.patch.object(ytdlp.shutil, "which", side_effect=lambda name: None if name == "ffprobe" else name):
+        with mock.patch.object(ytdlp, "ffmpeg", return_value=ytdlp.Ffmpeg("/x/ffmpeg", "6.1")), \
+                mock.patch.object(ytdlp, "ffprobe_available", return_value=False):
             h = self.client.get("/api/health").get_json()
         self.assertEqual((h["ffmpeg"], h["ffprobe"]), (True, False))
 

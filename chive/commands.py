@@ -28,6 +28,7 @@ def _prefix(item: QueueItem, out_template: str, runner: list[str] | None) -> lis
     # on (archive skips, destinations, errors in context, the readable log);
     # --no-quiet undoes that while --print still reports the final path.
     cmd += ["-o", out_template, "--print", "after_move:filepath:%(filepath)s", "--no-quiet"]
+    cmd += ytdlp.ffmpeg_args()
     if item.extra.get("force"):            # "Download again" on something we have
         cmd += ["--force-overwrites"]
     return cmd

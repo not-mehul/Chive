@@ -134,6 +134,7 @@ def create_app(manager: QueueManager,
     def health():
         dl_dir = manager.download_dir
         js_runtime, youtube_problem = ytdlp.youtube_support()
+        ffmpeg = ytdlp.ffmpeg()
         free = disk_free(dl_dir)
         return jsonify({
             "ok": True,
@@ -143,9 +144,10 @@ def create_app(manager: QueueManager,
             "yt_dlp_source": ytdlp.source(),   # "module" streams reliably; "binary" may buffer
             "js_runtime": js_runtime,
             "youtube_problem": youtube_problem,
-            "ffmpeg": ytdlp.ffmpeg_available(),
+            "ffmpeg": ffmpeg.path is not None,
+            "ffmpeg_problem": ffmpeg.problem,
             "ffprobe": ytdlp.ffprobe_available(),
-            "ffmpeg_version": ytdlp.ffmpeg_version(),
+            "ffmpeg_version": ffmpeg.version,
             "download_dir": str(dl_dir),
             "disk_free": free,
             "disk_total": disk_total(dl_dir),

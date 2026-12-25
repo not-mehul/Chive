@@ -11,12 +11,14 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from .config import RUNNER_PATH, YTDLP_REQUIREMENTS
@@ -63,8 +65,73 @@ def runner_cmd() -> list[str] | None:
     return None
 
 
-def ffmpeg_available() -> bool:
-    return shutil.which("ffmpeg") is not None
+@dataclass(frozen=True)
+class Ffmpeg:
+    path: str | None = None             # one that runs
+    version: str | None = None
+    clean_env: bool = False             # it only starts without _LIBRARY_VARS
+    problem: str | None = None          # why there is none
+
+
+# They make programs load other libraries than their own. Some terminals and
+# Python distributions set them, and the system's ffmpeg then doesn't start.
+_LIBRARY_VARS = ("LD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES")
+_USUAL_FOLDERS = () if sys.platform == "win32" else ("/usr/bin", "/usr/local/bin", "/opt/homebrew/bin")
+_ffmpeg: tuple[float, Ffmpeg] | None = None
+
+
+def ffmpeg() -> Ffmpeg:
+    """An ffmpeg that really starts. Finding the file isn't enough: the first
+    one on the PATH may be broken, or be unable to run in our environment."""
+    global _ffmpeg
+    hit = _ffmpeg
+    if hit and time.time() - hit[0] < _VERSION_TTL:
+        return hit[1]
+    found = _find_ffmpeg()
+    _ffmpeg = (time.time(), found) if found.path else None      # look again until there is one
+    return found
+
+
+def _find_ffmpeg() -> Ffmpeg:
+    folders = [*os.environ.get("PATH", "").split(os.pathsep), *_USUAL_FOLDERS]
+    paths = dict.fromkeys(p for p in (shutil.which("ffmpeg", path=f) for f in folders if f) if p)
+    problem = None
+    for path in paths:
+        for clean_env in ((False, True) if any(os.environ.get(v) for v in _LIBRARY_VARS) else (False,)):
+            version, why = _try_ffmpeg(path, _without_library_vars(os.environ) if clean_env else None)
+            if version:
+                return Ffmpeg(path, version, clean_env)
+            problem = problem or f"{path} doesn't start: {why}"
+    return Ffmpeg(problem=problem or "ffmpeg is not installed")
+
+
+def _try_ffmpeg(path: str, env: dict[str, str] | None) -> tuple[str | None, str]:
+    """(version, why not). The same call yt-dlp makes to see if ffmpeg works."""
+    try:
+        r = subprocess.run([path, "-bsfs"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=15, env=env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, str(exc)
+    if r.returncode:
+        lines = r.stdout.strip().splitlines()
+        return None, lines[-1] if lines else f"it stops with exit code {r.returncode}"
+    m = re.search(r"version (\S+)", r.stdout)
+    return (m[1][:24] if m else "ok"), ""
+
+
+def _without_library_vars(env) -> dict[str, str]:
+    return {k: v for k, v in env.items() if k not in _LIBRARY_VARS}
+
+
+def ffmpeg_args() -> list[str]:
+    """Point yt-dlp to our ffmpeg, unless it would find the same one."""
+    path = ffmpeg().path
+    return ["--ffmpeg-location", path] if path and path != shutil.which("ffmpeg") else []
+
+
+def download_env() -> dict[str, str]:
+    env = utf8_env()
+    return _without_library_vars(env) if ffmpeg().clean_env else env
 
 
 def ffprobe_available() -> bool:
@@ -101,15 +168,6 @@ def version() -> str | None:
         base = base_cmd()
         return _probe(base + ["--version"]) if base else None
     return _cached("yt-dlp", compute)
-
-
-def ffmpeg_version() -> str | None:
-    def compute():
-        if not ffmpeg_available():
-            return None
-        raw = _probe(["ffmpeg", "-version"]) or ""
-        return raw.replace("ffmpeg version ", "")[:24] or None
-    return _cached("ffmpeg", compute)
 
 
 def youtube_support() -> tuple[str | None, str | None]:
