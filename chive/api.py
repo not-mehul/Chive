@@ -261,7 +261,7 @@ def create_app(manager: QueueManager,
     def api_web_resolve():
         return _resolved(web.resolve, _body().get("url") or "", "web")
 
-    # ----- podcast follows ----------------------------------------------------
+    # ----- follows ----------------------------------------------------
 
     @app.get("/api/podcast/follows")
     def api_follows():
@@ -284,10 +284,33 @@ def create_app(manager: QueueManager,
 
     @app.post("/api/podcast/sync")
     def api_sync():
-        result = subscriptions.sync(manager, _body().get("feed_url"))
+        return _check_follows("podcast", _body().get("feed_url"))
+
+    def _check_follows(kind, only):
+        result = subscriptions.sync(manager, kind, only)
         if result["added"]:
             manager.start()
         return jsonify(result)
+
+    @app.post("/api/youtube/follow")
+    def api_channel_follow():
+        data = _body()
+        try:
+            follows = subscriptions.follow_channel(manager, data.get("url") or "",
+                                                   data.get("shorts") is True, data.get("quality"))
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        except RuntimeError as exc:
+            return _error(str(exc), 502)
+        return jsonify({"follows": follows})
+
+    @app.post("/api/youtube/unfollow")
+    def api_channel_unfollow():
+        return jsonify({"follows": subscriptions.unfollow_channel(manager, _body().get("url") or "")})
+
+    @app.post("/api/youtube/sync")
+    def api_channel_sync():
+        return _check_follows("channel", _body().get("url"))
 
     @app.get("/api/podcast/opml")
     def api_opml_export():

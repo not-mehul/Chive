@@ -11,7 +11,7 @@ from unittest import mock
 import support
 from support import fake_command, make_manager, status_of, wait_for
 
-from chive import catalog, feeds, library, podcasts, subscriptions
+from chive import catalog, feeds, library, podcasts, subscriptions, youtube
 from chive.api import create_app
 from chive.manager import QueueManager
 
@@ -292,6 +292,107 @@ class SubscriptionTests(unittest.TestCase):
         self.assertFalse(self.m.is_running())
         events = [json.loads(q.get_nowait()) for _ in range(q.qsize())]
         self.assertTrue(any("on hold" in e.get("message", "") for e in events if e["type"] == "notice"))
+
+
+class ChannelFollowTests(unittest.TestCase):
+    URL = "https://www.youtube.com/@chan"
+
+    def setUp(self):
+        self.m = make_manager()
+        self.listed = [self.entry("a"), self.entry("b")]
+        self.calls = []
+
+        def fetch(url, end, cookies=(), fresh=False):
+            self.calls.append((end, fresh))
+            return self.listed[:end]
+        patcher = mock.patch.object(youtube, "fetch_entries", side_effect=fetch)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def entry(self, vid, **extra):
+        return {"id": vid, "url": f"https://www.youtube.com/watch?v={vid}", "title": vid.upper(),
+                "channel": "Chan", "playlist_title": "Mix", **extra}
+
+    def sync(self):
+        before = {i["id"] for i in self.m.snapshot()}
+        r = subscriptions.sync(self.m, "channel")
+        self.assertEqual(r["errors"], {})
+        return [i["video_id"] for i in self.m.snapshot() if i["id"] not in before]
+
+    def test_only_videos_added_after_following_are_queued_once(self):
+        self.m.update_settings({"last_quality": "4k", "last_sponsorblock": ["intro"]})
+        (f,) = subscriptions.follow_channel(self.m, "@chan", quality="720p")
+        self.assertEqual((f["url"], f["name"], f["quality"]), (self.URL, "Chan", "720p"))
+        self.assertEqual(self.sync(), [])
+        self.listed[:0] = [self.entry("d"), self.entry("c")]
+        self.assertEqual(self.sync(), ["c", "d"])                         # oldest first
+        self.assertTrue(self.calls[-1][1], "looks again, not at the cache")
+        item = self.m.snapshot()[0]
+        self.assertEqual((item["quality"], item["sponsorblock"]), ("720p", ["intro"]))
+        self.assertEqual(self.m.settings()["last_quality"], "4k")       # your own choice stays
+        for i in self.m.snapshot():
+            self.m.remove(i["id"])
+        self.assertEqual(self.sync(), [])                                 # removed means removed
+
+    def test_shorts_streams_and_members_videos(self):
+        subscriptions.follow_channel(self.m, self.URL)
+        self.listed += [self.entry("s", url="https://www.youtube.com/shorts/s"),
+                        self.entry("live", live_status="is_live"), self.entry("m", availability="subscriber_only")]
+        self.assertEqual(self.sync(), [])
+        self.listed[-2]["live_status"] = "was_live"                       # over: now it can be saved
+        self.assertEqual(self.sync(), ["live"])
+        self.m.update_settings({"cookies_browser": "firefox"})
+        self.assertEqual(self.sync(), ["m"])
+        subscriptions.follow_channel(self.m, self.URL, shorts=True)       # change of mind: from now on
+        self.listed.append(self.entry("s2", url="https://www.youtube.com/shorts/s2"))
+        self.assertEqual(self.sync(), ["s2"])
+
+    def test_an_old_video_that_moves_up_is_not_new(self):
+        subscriptions.follow_channel(self.m, self.URL)
+        self.listed.append(self.entry("old", upload_date="20200101"))
+        self.assertEqual(self.sync(), [])
+        # …but in a playlist, any video that wasn't there is.
+        self.listed = [self.entry("a")]
+        subscriptions.follow_channel(self.m, "https://www.youtube.com/playlist?list=PL1")
+        self.assertEqual(subscriptions.channel_follows(self.m)[1]["name"], "Mix")
+        self.listed.append(self.entry("old2", upload_date="20200101"))
+        self.assertIn("old2", self.sync())
+
+    def test_a_long_time_away_looks_past_the_newest(self):
+        subscriptions.follow_channel(self.m, self.URL)
+        self.listed = [self.entry(f"n{i}") for i in range(70)] + self.listed
+        self.assertEqual(len(self.sync()), 70)
+
+    def test_a_failed_video_that_was_cleared_is_tried_again(self):
+        subscriptions.follow_channel(self.m, self.URL)
+        self.listed.append(self.entry("c"))
+        self.assertEqual(self.sync(), ["c"])
+        self.m._items[self.m.snapshot()[0]["id"]].status = "failed"
+        _, undo = self.m.clear_finished()
+        self.m.undo(undo)
+        self.assertEqual(self.sync(), [])
+        self.m.clear_finished()
+        self.assertEqual(self.sync(), ["c"])
+
+    def test_auto_check_covers_channels(self):
+        subscriptions.follow_channel(self.m, self.URL)
+        self.m.update_settings({"podcast_sync_hours": 6})
+        self.listed.append(self.entry("c"))
+        self.assertEqual(subscriptions.AutoSync(self.m).run_once()["added"], 1)
+        self.assertTrue(self.m.is_running())
+        self.m.pause()
+
+    def test_endpoints_and_restart(self):
+        client = create_app(self.m).test_client()
+        self.assertEqual(client.post("/api/youtube/follow", json={"url": "some name"}).status_code, 400)
+        r = client.post("/api/youtube/follow", json={"url": self.URL, "shorts": True, "quality": "nope"})
+        self.assertEqual(r.get_json()["follows"][0]["quality"], "1080p")
+        fresh = QueueManager(state_file=self.m.state_file, item_log_dir=self.m.item_log_dir, start_dispatcher=False)
+        self.assertEqual(subscriptions.channel_follows(fresh), subscriptions.channel_follows(self.m))
+        self.assertEqual(client.post("/api/youtube/sync", json={}).get_json()["added"], 0)
+        self.assertEqual(client.post("/api/youtube/unfollow", json={"url": self.URL}).get_json()["follows"], [])
+        self.listed.clear()
+        self.assertEqual(client.post("/api/youtube/follow", json={"url": self.URL}).status_code, 502)
 
 
 class ManagerLibraryTests(unittest.TestCase):

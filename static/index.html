@@ -119,13 +119,13 @@
         </button>
       </form>
       <div class="channel-results" id="channel-results" hidden></div>
-      <div class="follow-strip podcast-only" id="follow-strip">
+      <div class="follow-strip" id="follow-strip">
         <div class="follow-head">
           <span class="label">Following</span>
           <span class="follow-actions">
-            <button type="button" class="btn btn-ghost btn-mini" id="sync-all" title="Queue new episodes of every followed show">Check for new</button>
-            <label class="btn btn-ghost btn-mini file-btn" title="Follow every show in an OPML file">Import OPML<input type="file" id="opml-file" accept=".opml,.xml,text/xml,text/x-opml" hidden /></label>
-            <a class="btn btn-ghost btn-mini" id="opml-export" href="/api/podcast/opml" download="chive-podcasts.opml">Export OPML</a>
+            <button type="button" class="btn btn-ghost btn-mini" id="sync-all" title="Queue what is new in everything you follow here">Check for new</button>
+            <label class="btn btn-ghost btn-mini file-btn podcast-only" title="Follow every show in an OPML file">Import OPML<input type="file" id="opml-file" accept=".opml,.xml,text/xml,text/x-opml" hidden /></label>
+            <a class="btn btn-ghost btn-mini podcast-only" id="opml-export" href="/api/podcast/opml" download="chive-podcasts.opml">Export OPML</a>
           </span>
         </div>
         <div class="follow-list" id="follow-list"></div>
@@ -154,8 +154,8 @@
         <button class="btn btn-ghost btn-icon" id="next-page" data-page="next" type="button" title="Next page" aria-label="Next page"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
         <span class="pager-count"><span class="mono" id="meta-count" data-page="count">0</span> here · <span class="mono" id="meta-queued" data-page="queued">0</span> queued</span>
         <span class="spacer"></span>
-        <button class="btn btn-ghost btn-compact podcast-only" id="follow-btn" type="button" aria-pressed="false"
-          title="Follow: queue new episodes automatically when you check for new ones">Follow</button>
+        <button class="btn btn-ghost btn-compact" id="follow-btn" type="button" aria-pressed="false"
+          title="Follow: whatever is new from now on is queued when Chive checks">Follow</button>
         <button class="btn btn-ghost btn-compact" id="select-page" data-page="all" type="button" title="Queue every video on this page">Queue all</button>
         <button class="btn btn-ghost btn-compact" id="clear-selection" data-page="none" type="button" title="Unqueue this page">Unqueue all</button>
       </div>
@@ -371,7 +371,7 @@
           <button type="button" role="tab" id="set-tab-downloads" data-section="downloads" aria-controls="set-downloads" aria-selected="true" class="active">Downloads</button>
           <button type="button" role="tab" id="set-tab-sponsorblock" data-section="sponsorblock" aria-controls="set-sponsorblock" aria-selected="false" tabindex="-1">SponsorBlock</button>
           <button type="button" role="tab" id="set-tab-files" data-section="files" aria-controls="set-files" aria-selected="false" tabindex="-1">Tags &amp; captions</button>
-          <button type="button" role="tab" id="set-tab-audio" data-section="audio" aria-controls="set-audio" aria-selected="false" tabindex="-1">Music &amp; podcasts</button>
+          <button type="button" role="tab" id="set-tab-audio" data-section="audio" aria-controls="set-audio" aria-selected="false" tabindex="-1">Music &amp; following</button>
           <button type="button" role="tab" id="set-tab-signin" data-section="signin" aria-controls="set-signin" aria-selected="false" tabindex="-1">Sign-in</button>
           <button type="button" role="tab" id="set-tab-alerts" data-section="alerts" aria-controls="set-alerts" aria-selected="false" tabindex="-1">Notifications</button>
           <button type="button" role="tab" id="set-tab-engine" data-section="engine" aria-controls="set-engine" aria-selected="false" tabindex="-1">Engine &amp; storage</button>
@@ -504,14 +504,14 @@
               </p>
             </div>
             <div class="panel">
-              <p class="label">Podcasts · auto-check</p>
+              <p class="label">Following · auto-check</p>
               <div class="field-row">
-                <label for="sync-hours" class="field-label">Check followed shows</label>
+                <label for="sync-hours" class="field-label">Check for new</label>
                 <select id="sync-hours"></select>
               </div>
               <p class="hint">
-                <em>Following.</em> Chive looks for new episodes of the shows you
-                follow and queues them.
+                <em>Following.</em> Chive looks for what is new in the podcasts and
+                YouTube channels you follow, queues it and starts the queue.
               </p>
             </div>
           </div>

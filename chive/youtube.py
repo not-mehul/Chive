@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from . import config, ytdlp
 from .util import TTLCache
@@ -116,8 +116,10 @@ def filters_active(f: dict[str, Any], sort: str) -> bool:
     return any(f.get(k) not in (None, "") for k in FILTER_KEYS) or bool(sort and sort != "newest")
 
 
-def fetch_entries(url: str, end: int, cookies: Sequence[str] = ()) -> list[dict[str, Any]]:
-    """Flat-playlist entries 1..end for `url`, from cache when deep enough.
+def fetch_entries(url: str, end: int, cookies: Sequence[str] = (),
+                  fresh: bool = False) -> list[dict[str, Any]]:
+    """Flat-playlist entries 1..end for `url`, from cache when deep enough
+    (unless `fresh`).
 
     For channels, `--playlist-items 51:100` often returns nothing because
     yt-dlp never walks the continuation tokens past the first batch, so we
@@ -127,7 +129,7 @@ def fetch_entries(url: str, end: int, cookies: Sequence[str] = ()) -> list[dict[
     a date. Without it there would be none, and date filters would do nothing."""
     key = (url, *cookies)
     cached = SCRAPE_CACHE.get(key)
-    if cached and cached["end"] >= end:
+    if cached and cached["end"] >= end and not fresh:
         return cached["entries"]
     entries = ytdlp.run_json_lines(
         ["--flat-playlist", "--dump-json", "--no-warnings", "--ignore-no-formats-error",
@@ -190,6 +192,17 @@ def scrape_channel(url: str, page: int, page_size: int, ignore_shorts: bool = Tr
             "count": len(window), "total": total, "total_pages": total_pages,
             "scanned": len(entries), "capped": len(entries) >= config.SCRAPE_ALL_CAP,
             "skipped_shorts": skipped, "filtered": True}
+
+
+def is_playlist(url: str) -> bool:
+    return "list" in parse_qs(urlparse(url).query)
+
+
+def list_name(entries: list[dict[str, Any]], url: str) -> str:
+    """What to call a followed channel or playlist."""
+    first = entries[0] if entries else {}
+    channel = first.get("channel") or first.get("uploader") or first.get("playlist_channel")
+    return (first.get("playlist_title") if is_playlist(url) else channel) or channel or url
 
 
 def validate_source(text: str) -> tuple[str, str]:

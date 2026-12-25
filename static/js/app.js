@@ -49,7 +49,8 @@ const state = {
   allVideos: [],      // music/web: the whole resolved list, paged client-side
   capped: false,      // music/web: the list was cut short…
   listMore: null,     // …and this fetches more of it
-  follows: [],
+  follows: [],            // podcasts
+  channelFollows: [],
   musicFormats: [],
   musicFormat: "mp3",
   musicKeepFull: false,
@@ -281,7 +282,7 @@ const SETTING_KEYS = {
   subtitle_langs: "subtitleLangs", subtitle_auto: "subtitleAuto", subtitle_embed: "subtitleEmbed",
   cookies_browser: "cookiesBrowser", cookies_file: "cookiesFile", history: "history",
   music_format: "musicFormat", music_keep_full: "musicKeepFull", podcast_sync_hours: "syncHours",
-  podcast_follows: "follows",
+  podcast_follows: "follows", channel_follows: "channelFollows",
 };
 
 function applySettingFields(s) {
@@ -293,7 +294,7 @@ function applySettingFields(s) {
   renderAdvancedPanel();
   renderSubtitlesPanel();
   renderMusicFormat();
-  if ("podcast_follows" in s) renderFollows();
+  if ("podcast_follows" in s || "channel_follows" in s) renderFollows();
 }
 
 function applySettings(s) {
@@ -425,6 +426,7 @@ function setMode(mode) {
   for (const b of paged("all")) b.title = m.queueAll;
   renderQuickQuality();
   $("#src-title").textContent = m.title;
+  renderFollows();
   setHint(m.hint);
   hideResults();
   $("#channel-meta").hidden = true;
@@ -669,51 +671,81 @@ async function podcastSearch() {
   });
 }
 
-// ---------- podcast follows ----------
+// ---------- follows: podcasts and channels ----------
+
+/** What following means here: podcasts, or YouTube channels and playlists. */
+const FOLLOWING = {
+  podcast: { list: () => state.follows, id: "feed_url", api: "/api/podcast", shown: () => state.view.podcast,
+    open: (f) => openPodcast(f), save: (f) => ({ feed_url: f.feed_url, name: f.name, artwork: f.artwork }),
+    keep: (all) => { state.follows = all; }, noun: "episode",
+    empty: "Follow a show to keep it archived — new episodes are queued when Chive checks for them." },
+  youtube: { list: () => state.channelFollows, id: "url", api: "/api/youtube",
+    shown: () => (state.view.url ? { url: state.view.url } : null),
+    open: (f) => { $("#channel-url").value = f.url; openSource({ url: f.url }); },
+    save: (f) => ({ url: f.url, shorts: !state.ignoreShorts, quality: state.quality }),
+    keep: (all) => { state.channelFollows = all; }, noun: "video",
+    empty: "Fetch a channel or playlist, then Follow it: videos added from then on are queued when Chive checks." },
+};
+const following = () => FOLLOWING[state.mode];
 
 function renderFollows() {
+  const kind = following();
+  $("#follow-strip").hidden = !kind;
+  $("#follow-btn").hidden = !kind;
+  if (!kind) return;
   const list = $("#follow-list");
-  $("#follow-strip").classList.toggle("is-empty", !state.follows.length);
-  if (!state.follows.length) {
-    list.replaceChildren(el("p", { class: "muted follow-empty" },
-      "Follow a show to keep it archived — new episodes are queued when Chive checks for them."));
-  } else {
-    list.replaceChildren(...state.follows.map((f) => el("span", { class: "follow-chip" }, [
-      el("button", { type: "button", class: "follow-open", title: `Open ${f.name}`,
-        onclick: () => openPodcast(f) }, [
+  const all = kind.list();
+  $("#follow-strip").classList.toggle("is-empty", !all.length);
+  $("#sync-all").hidden = !all.length;
+  if (!all.length) list.replaceChildren(el("p", { class: "muted follow-empty" }, kind.empty));
+  else {
+    list.replaceChildren(...all.map((f) => el("span", { class: "follow-chip" }, [
+      el("button", { type: "button", class: "follow-open", onclick: () => kind.open(f),
+        title: `Open ${f.name}${f.quality ? ` · new videos in ${qualityLabel(f.quality)}${f.shorts ? ", Shorts too" : ""}` : ""}` }, [
         f.artwork ? el("img", { src: f.artwork, alt: "", loading: "lazy" }) : null, f.name]),
       el("button", { type: "button", class: "follow-x", title: `Unfollow ${f.name}`, "aria-label": `Unfollow ${f.name}`,
         onclick: () => setFollow(f, false) }, svgEl(ICONS.close, 11)),
     ])));
   }
   const btn = $("#follow-btn");
-  const show = state.view.podcast;
-  const on = !!show && state.follows.some((f) => f.feed_url === show.feed_url);
+  const show = kind.shown();
+  const on = !!show && all.some((f) => f[kind.id] === show[kind.id]);
   btn.textContent = on ? "Following ✓" : "Follow";
   btn.setAttribute("aria-pressed", on ? "true" : "false");
   btn.classList.toggle("active", on);
 }
 
 async function setFollow(show, on) {
+  const kind = following();
+  const btn = $("#follow-btn");
+  btn.setAttribute("aria-busy", "true");      // looking a channel up can take a moment
   try {
-    const r = await post(on ? "/api/podcast/follow" : "/api/podcast/unfollow",
-      { feed_url: show.feed_url, name: show.name, artwork: show.artwork });
-    state.follows = r.follows;
+    const r = await post(`${kind.api}/${on ? "follow" : "unfollow"}`, kind.save(show));
+    kind.keep(r.follows);
     renderFollows();
-    toast(on ? `Following ${show.name} — new episodes will be queued when Chive checks.` : `Unfollowed ${show.name}.`);
+    const name = show.name || (r.follows.find((f) => f[kind.id] === show[kind.id]) || {}).name || "this channel";
+    toast(on ? `Following ${name}. New ${kind.noun}s will be queued when Chive checks${state.syncHours ? ""
+      : " — set how often in Settings, or press Check for new"}.` : `Unfollowed ${name}.`);
   } catch (err) { toast(err.message, "error"); }
+  finally { btn.removeAttribute("aria-busy"); }
 }
 
-async function syncFollows(feedUrl) {
+async function checkForNew() {
+  const kind = following();
   const btn = $("#sync-all");
-  btn.disabled = true;
+  if (btn.getAttribute("aria-busy") === "true") return;
+  btn.setAttribute("aria-busy", "true");
+  btn.textContent = "Checking…";
   try {
-    const r = await post("/api/podcast/sync", feedUrl ? { feed_url: feedUrl } : {});
+    const r = await post(`${kind.api}/sync`, {});
     const errors = Object.keys(r.errors || {});
-    toast(r.added ? `Queued ${plural(r.added, "new episode")}.` : "No new episodes.", r.added ? "" : "notice");
+    toast(r.added ? `Queued ${plural(r.added, `new ${kind.noun}`)}.` : `No new ${kind.noun}s.`, r.added ? "" : "notice");
     if (errors.length) toast(`Couldn't check: ${errors.join(", ")}`, "error");
   } catch (err) { toast(err.message, "error"); }
-  finally { btn.disabled = false; }
+  finally {
+    btn.setAttribute("aria-busy", "false");
+    btn.textContent = "Check for new";
+  }
 }
 
 async function importOpml(file) {
@@ -738,7 +770,6 @@ async function loadEpisodes() {
       feed_url: show.feed_url, page: want.page, query: want.filter.trim() || undefined,
     }, { signal });
     showVideos(data, { ...want, podcast: { ...show, artwork: show.artwork || data.artwork } }, true);
-    renderFollows();
     $("#shorts-skip-note").textContent = "";
     state.hint = `Browsing “${show.name}” — click an episode to queue it, or use Queue all.`;
   }, `Loading “${show.name}”…`);
@@ -815,6 +846,7 @@ function showVideos(data, view, filtered) {
   }
   state.filtered = filtered;
   renderFilters();
+  renderFollows();
   renderMeta(data);
   renderGrid();
   $("#channel-meta").hidden = false;
@@ -1570,10 +1602,11 @@ function bindSettings() {
 
 function bindFollows() {
   $("#follow-btn").addEventListener("click", () => {
-    const show = state.view.podcast;
-    if (show) setFollow(show, !state.follows.some((f) => f.feed_url === show.feed_url));
+    const kind = following();
+    const show = kind.shown();
+    if (show) setFollow(show, !kind.list().some((f) => f[kind.id] === show[kind.id]));
   });
-  $("#sync-all").addEventListener("click", () => syncFollows());
+  $("#sync-all").addEventListener("click", checkForNew);
   $("#opml-file").addEventListener("change", (e) => {
     const file = e.target.files && e.target.files[0];
     if (file) importOpml(file);

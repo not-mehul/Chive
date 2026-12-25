@@ -434,6 +434,32 @@ const tests = {
     await until(() => requests.length === 3, "the lookup without it");
     assert.equal(requests[2].duration_min, undefined);
   },
+
+  async "a channel can be followed with the choices beside it, and checked"({ page, on, fetchSource, requests, text }) {
+    const url = "https://site/chan";
+    let follows = [];
+    await on("/api/scrape", () => listing([video("a")], { resolved_url: url }));
+    await on("/api/youtube/follow", (b) => { follows = [{ url: b.url, name: "The Channel", quality: b.quality, shorts: b.shorts }]; return { follows }; });
+    await on("/api/youtube/unfollow", () => ({ follows: [] }));
+    await on("/api/youtube/sync", () => ({ added: 2, errors: { "Other": "gone" } }));
+    assert.ok(await page.locator("#sync-all").isHidden(), "nothing to check yet");
+    await fetchSource("@chan");
+    await page.selectOption("#quick-quality", "720p");
+    await page.click('#follow-btn:has-text("Follow")');
+    await page.waitForSelector('.follow-chip:has-text("The Channel")');
+    assert.deepEqual(requests.at(-1), { path: "/api/youtube/follow", url, shorts: false, quality: "720p" });
+    assert.equal((await text("#follow-btn")).toLowerCase(), "following ✓");
+    await page.click("#sync-all");
+    await page.waitForSelector('.toast:has-text("Queued 2 new videos")');
+    await page.waitForSelector('.toast.error:has-text("Other")');
+    await page.click('#mode-seg button[data-mode="music"]');
+    assert.ok(await page.locator("#follow-strip").isHidden());
+    await page.click('#mode-seg button[data-mode="youtube"]');
+    await page.click(".follow-open");
+    await page.waitForSelector(".video-card");
+    await page.click("#follow-btn");
+    await page.waitForSelector(".follow-chip", { state: "detached" });
+  },
 };
 
 let failures = 0;

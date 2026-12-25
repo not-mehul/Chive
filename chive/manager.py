@@ -165,7 +165,9 @@ class QueueManager:
 
     def add(self, videos: list[dict[str, Any]], quality: str | None,
             sponsorblock: list[str], sb_mode: str = "remove",
-            source: str = "youtube") -> list[QueueItem]:
+            source: str = "youtube", follow: str | None = None) -> list[QueueItem]:
+        """Queue `videos`. `follow` is the followed channel they came from, if
+        Chive found them by itself: your own last choices then stay as they are."""
         source = source if source in SOURCES else "youtube"
         clean_sb: list[str] = []
         if source == "podcast":
@@ -208,6 +210,8 @@ class QueueManager:
                 identity = _identity(source, vid, collection)
                 if identity in existing:
                     continue
+                if follow:
+                    extra["follow"] = follow
                 if v.get("force") is True:      # "Download again"
                     extra["force"] = True
                 item = QueueItem(
@@ -221,13 +225,13 @@ class QueueManager:
                 self._order.append(item.id)
                 existing.add(identity)
                 added.append(item)
-        if source == "podcast":
-            self.seen_episodes.add(library.episode_key(i.collection or "", i.video_id) for i in added)
+        if source == "podcast" or follow:
+            self.seen_episodes.add(_seen_keys(added))
         if added:
             # One event per batch — queueing a 500-episode feed must not send
             # 500 events (each a full client re-render; overflowing buffers).
             self._broadcast({"type": "queued", "items": [asdict(i) for i in added]})
-            if source == "youtube":
+            if source == "youtube" and not follow:
                 self.update_settings({"last_quality": quality, "last_sponsorblock": clean_sb,
                                       "last_sb_mode": sb_mode}, broadcast=False)
             self._persist()
@@ -264,9 +268,8 @@ class QueueManager:
         for it in items:
             self._close_item_log(it.id)
         if forget_failed:
-            # A followed show may try its failed episodes again at the next check.
-            self.seen_episodes.forget(library.episode_key(i.collection or "", i.video_id) for i in items
-                                      if i.status == "failed" and i.source == "podcast")
+            # What failed may be tried again at the next check of its show or channel.
+            self.seen_episodes.forget(_seen_keys(i for i in items if i.status == "failed"))
         self._broadcast({"type": "cleared", "ids": [i.id for i in items]})
         self._persist()
         return len(items), batch.token
@@ -292,8 +295,7 @@ class QueueManager:
             order = list(self._order)
         self._forget_removed(_Removed(token, left_out, []))
         if back:
-            self.seen_episodes.add(library.episode_key(i.collection or "", i.video_id)
-                                   for i in back.values() if i.source == "podcast")
+            self.seen_episodes.add(_seen_keys(back.values()))
             self._broadcast({"type": "restored", "items": restored, "order": order})
             self._persist()
             self._wake.set()
@@ -856,6 +858,12 @@ def _identity(source: str, video_id: str, collection: str | None) -> tuple[str, 
     """What makes an item the same as another. Ids are only unique within a
     source, and a podcast's only within its show (some just count 1, 2, 3…)."""
     return (source, collection or "", video_id) if source == "podcast" else (source, video_id)
+
+
+def _seen_keys(items: Iterable[QueueItem]) -> list[str]:
+    """How SeenEpisodes knows these: podcast episodes, and videos of followed channels."""
+    shows = ((i.collection or "" if i.source == "podcast" else i.extra.get("follow"), i) for i in items)
+    return [library.episode_key(show, i.video_id) for show, i in shows if show is not None]
 
 
 def _put_back(order: list[str], back: Iterable[str], before: list[str]) -> list[str]:
