@@ -25,4 +25,4 @@ server.py`, `python -m chive` and the installed `chive` command all start it:
     api            the Flask app (JSON + Server-Sent Events)
 """
 
-__version__ = "1.3.3"
+__version__ = "1.4.0"

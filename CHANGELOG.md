@@ -3,6 +3,34 @@
 All notable changes to Chive are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] — 2026-12-25
+
+### Added
+- A queue bar at the bottom of the window, in every view: what the queue is
+  doing, its progress, and the button it needs (Start, Hold, Resume all or
+  Retry failed).
+- *Save as* beside Fetch sets the quality (or music format) of what you queue
+  next, and a link shows what SponsorBlock will do.
+- Queue actions on many items: Retry failed, Pause all, Resume all, and tick
+  rows to remove them together.
+- Undo for items removed or cleared from the queue, instead of a question
+  before it. They return to their places, with their logs.
+- Length filters are in minutes, with presets such as *Under 10 min*.
+- Page controls below the videos as well as above.
+
+### Changed
+- Settings is split into sections with a side menu. The download folder and
+  quality come first; cookies are under *Sign-in*.
+- Retry and Resume say so when the queue is stopped, and offer Start.
+- Messages stack instead of replacing each other, and show above an open
+  window.
+- The page says "queued", not "Selected", for what is in the queue.
+
+### Fixed
+- *Unqueue all* sends one request and saves once, not once for each item.
+- Checkboxes and buttons show where the keyboard focus is.
+- Queue rows and the download folder field fit on a phone.
+
 ## [1.3.3] — 2026-12-25
 
 ### Fixed

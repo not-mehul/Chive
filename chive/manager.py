@@ -17,7 +17,8 @@ import time
 import traceback
 import uuid
 from collections import deque
-from dataclasses import asdict
+from collections.abc import Callable, Iterable
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import IO, Any
 
@@ -39,6 +40,15 @@ _WINDOWS_CTRL_EXIT = (3221225786, -1073741510)   # 0xC000013A: CTRL_BREAK/CTRL_C
 _LISTENER_BUFFER = 512
 _DISK_SCAN_TTL = 30
 _SAFE_ID_RE = re.compile(r"[\w-]{1,80}")
+_UNDO_STEPS = 20
+
+
+@dataclass
+class _Removed:
+    """Items taken off the queue together, and the order it had before."""
+    token: str
+    items: list[QueueItem]
+    order: list[str]
 
 
 class QueueManager:
@@ -57,6 +67,7 @@ class QueueManager:
         self._wake = threading.Event()
         self._items: dict[str, QueueItem] = {}
         self._order: list[str] = []
+        self._removed: deque[_Removed] = deque()    # for undo; not kept after a restart
         self._settings = Settings()
         self._running = False
         self._held = False          # stopped on purpose, as opposed to never started
@@ -224,53 +235,119 @@ class QueueManager:
         return added
 
     def remove(self, item_id: str) -> bool:
+        return self.remove_many([item_id])[0] == 1
+
+    def remove_many(self, item_ids: Iterable[str]) -> tuple[int, str | None]:
+        """Take items off the queue, except any that are downloading. Returns
+        how many went, and what to give `undo` to bring them back."""
+        wanted = set(item_ids)
+        return self._take_off(lambda it: it.id in wanted and it.status != "downloading")
+
+    def clear_finished(self) -> tuple[int, str | None]:
+        return self._take_off(lambda it: it.status in FINISHED_STATUSES, forget_failed=True)
+
+    def _take_off(self, goes: Callable[[QueueItem], bool],
+                  forget_failed: bool = False) -> tuple[int, str | None]:
         with self._lock:
-            item = self._items.get(item_id)
-            if not item or item.status == "downloading":
-                return False
-            # (A worker about to start this one checks that it is still here.)
-            self._order.remove(item_id)
-            del self._items[item_id]
-            self._logs.pop(item_id, None)
-        self._delete_log_file(item_id)
-        self._broadcast({"type": "removed", "id": item_id})
+            # (A worker about to start one of these checks that it is still here.)
+            items = [it for it in map(self._items.get, self._order) if goes(it)]
+            if not items:
+                return 0, None
+            batch = _Removed(uuid.uuid4().hex, items, list(self._order))
+            for it in items:
+                del self._items[it.id]
+            self._order = [i for i in self._order if i in self._items]
+            self._removed.append(batch)
+            expired = [self._removed.popleft()] if len(self._removed) > _UNDO_STEPS else []
+        for old in expired:
+            self._forget_removed(old)
+        for it in items:
+            self._close_item_log(it.id)
+        if forget_failed:
+            # A followed show may try its failed episodes again at the next check.
+            self.seen_episodes.forget(library.episode_key(i.collection or "", i.video_id) for i in items
+                                      if i.status == "failed" and i.source == "podcast")
+        self._broadcast({"type": "cleared", "ids": [i.id for i in items]})
         self._persist()
-        return True
+        return len(items), batch.token
+
+    def undo(self, token: str) -> int | None:
+        """Put removed items back where they were. None when it is too late;
+        anything queued again in the meantime is left out."""
+        with self._lock:
+            batch = next((b for b in self._removed if b.token == token), None)
+            if batch is None:
+                return None
+            self._removed.remove(batch)
+            queued = {_identity(it.source, it.video_id, it.collection)
+                      for it in self._items.values() if it.status != "completed"}
+            back = {it.id: it for it in batch.items if it.status == "completed"
+                    or _identity(it.source, it.video_id, it.collection) not in queued}
+            self._items.update(back)
+            self._order = _put_back(self._order, back, batch.order)
+            for later in self._removed:         # they too may be undone, in any order
+                later.order = _put_back(later.order, set(back).difference(later.order), batch.order)
+            left_out = [it for it in batch.items if it.id not in back]
+            restored = [asdict(it) for it in back.values()]
+            order = list(self._order)
+        self._forget_removed(_Removed(token, left_out, []))
+        if back:
+            self.seen_episodes.add(library.episode_key(i.collection or "", i.video_id)
+                                   for i in back.values() if i.source == "podcast")
+            self._broadcast({"type": "restored", "items": restored, "order": order})
+            self._persist()
+            self._wake.set()
+        return len(back)
+
+    def _forget_removed(self, batch: _Removed) -> None:
+        """These can't come back any more: drop their logs too."""
+        for it in batch.items:
+            with self._lock:
+                self._logs.pop(it.id, None)
+            self._delete_log_file(it.id)
 
     def retry(self, item_id: str) -> bool:
-        with self._lock:
-            item = self._items.get(item_id)
-            if not item or item.status not in {"failed", "cancelled"}:
-                return False
-            item.status = "pending"
-            item.progress = 0.0
-            item.reset_transfer()
-            item.message = None
-            item.started_at = item.finished_at = None
-            # The failed attempt's log is kept; the next run appends below it.
-            snap = asdict(item)
-        self._broadcast({"type": "update", "item": snap})
-        self._persist()
-        self._wake.set()
-        return True
+        return self._requeue(lambda it: it.id == item_id and it.status in {"failed", "cancelled"}) == 1
 
-    def clear_finished(self) -> int:
+    def retry_failed(self) -> int:
+        """Put every failed download back in line (not the ones you cancelled)."""
+        return self._requeue(lambda it: it.status == "failed")
+
+    def resume_item(self, item_id: str) -> bool:
+        return self._requeue(lambda it: it.id == item_id and it.status == "paused") == 1
+
+    def resume_all(self) -> int:
+        return self._requeue(lambda it: it.status == "paused")
+
+    def _requeue(self, goes: Callable[[QueueItem], bool]) -> int:
         with self._lock:
-            dropped = [i for i in self._order if self._items[i].status in FINISHED_STATUSES]
-            failed = [it for it in map(self._items.get, dropped)
-                      if it.status == "failed" and it.source == "podcast"]
-            for iid in dropped:
-                del self._items[iid]
-                self._logs.pop(iid, None)
-            self._order = [i for i in self._order if i in self._items]
-        # A followed show may try its failed episodes again at the next check.
-        self.seen_episodes.forget(library.episode_key(i.collection or "", i.video_id) for i in failed)
-        for iid in dropped:
-            self._delete_log_file(iid)
-        if dropped:
-            self._broadcast({"type": "cleared", "ids": dropped})
+            items = [it for it in map(self._items.get, self._order) if goes(it)]
+            for it in items:
+                if it.status == "paused":
+                    # Keep the last percent so the bar holds its place until yt-dlp
+                    # reports progress off the .part file, instead of snapping to 0%.
+                    it.message = "Resuming"
+                else:
+                    # The failed attempt's log is kept; the next run appends below it.
+                    it.progress = 0.0
+                    it.message = it.started_at = None
+                it.status = "pending"
+                it.reset_transfer()
+                it.finished_at = None
+            snaps = [asdict(it) for it in items]
+        self._changed(snaps)
+        if snaps:
+            self._wake.set()
+        return len(snaps)
+
+    def _changed(self, snaps: list[dict[str, Any]]) -> None:
+        """Tell the page and save, once however many items changed."""
+        if len(snaps) == 1:
+            self._broadcast({"type": "update", "item": snaps[0]})
+        elif snaps:
+            self._broadcast({"type": "updated", "items": snaps})
+        if snaps:
             self._persist()
-        return len(dropped)
 
     def cancel_item(self, item_id: str) -> bool:
         with self._lock:
@@ -278,44 +355,31 @@ class QueueManager:
         return terminate_proc(proc) if proc is not None else False
 
     def pause_item(self, item_id: str) -> bool:
-        with self._lock:
-            item = self._items.get(item_id)
-            if not item:
-                return False
-            proc = self._active_procs.get(item_id)
-            if proc is None and item.status == "downloading" and item_id in self._dispatched:
-                self._pausing.add(item_id)      # still launching: stopped as soon as it runs
-                return True
-            if proc is None:
-                if item.status != "pending":
-                    return False
-                item.status = "paused"
-                item.message = "Paused"
-                snap = asdict(item)
-            else:
-                self._pausing.add(item_id)
-        if proc is not None:
-            return terminate_proc(proc)
-        self._broadcast({"type": "update", "item": snap})
-        self._persist()
-        return True
+        return self._pause(lambda it: it.id == item_id) == 1
 
-    def resume_item(self, item_id: str) -> bool:
+    def pause_all(self) -> int:
+        """Pause everything waiting or downloading. (Hold lets the download in
+        progress finish; this stops it.)"""
+        return self._pause(lambda it: True)
+
+    def _pause(self, goes: Callable[[QueueItem], bool]) -> int:
+        launching = 0
         with self._lock:
-            item = self._items.get(item_id)
-            if not item or item.status != "paused":
-                return False
-            # Keep the last percent so the bar holds its place until yt-dlp
-            # reports progress off the .part file, instead of snapping to 0%.
-            item.status = "pending"
-            item.message = "Resuming"
-            item.reset_transfer()
-            item.finished_at = None
-            snap = asdict(item)
-        self._broadcast({"type": "update", "item": snap})
-        self._persist()
-        self._wake.set()
-        return True
+            snaps, procs = [], []
+            for it in filter(goes, map(self._items.get, self._order)):
+                proc = self._active_procs.get(it.id)
+                if proc is not None:
+                    self._pausing.add(it.id)
+                    procs.append(proc)
+                elif it.status == "downloading" and it.id in self._dispatched:
+                    self._pausing.add(it.id)    # still launching: stopped as soon as it runs
+                    launching += 1
+                elif it.status == "pending":
+                    it.status, it.message = "paused", "Paused"
+                    snaps.append(asdict(it))
+        stopped = sum([terminate_proc(p) for p in procs])
+        self._changed(snaps)
+        return len(snaps) + launching + stopped
 
     def start(self) -> None:
         with self._lock:
@@ -773,6 +837,10 @@ class QueueManager:
             self._shutting_down = True
             self._running = False
             procs = list(self._active_procs.values())
+            removed = list(self._removed)
+            self._removed.clear()
+        for batch in removed:
+            self._forget_removed(batch)
         for proc in procs:
             terminate_proc(proc, escalate=False)
         deadline = time.time() + timeout
@@ -788,6 +856,23 @@ def _identity(source: str, video_id: str, collection: str | None) -> tuple[str, 
     """What makes an item the same as another. Ids are only unique within a
     source, and a podcast's only within its show (some just count 1, 2, 3…)."""
     return (source, collection or "", video_id) if source == "podcast" else (source, video_id)
+
+
+def _put_back(order: list[str], back: Iterable[str], before: list[str]) -> list[str]:
+    """`order` with the ids in `back` returned to where they were in `before`:
+    each behind the closest earlier one that is still there."""
+    here, back = set(order), set(back)
+    behind: dict[str | None, list[str]] = {}
+    last = None
+    for iid in before:
+        if iid in back:
+            behind.setdefault(last, []).append(iid)
+        elif iid in here:
+            last = iid
+    out = behind.get(None, [])[:]
+    for iid in order:
+        out += [iid, *behind.get(iid, [])]
+    return out
 
 
 def _output_paths(item: QueueItem) -> list[str]:

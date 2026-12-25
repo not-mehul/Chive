@@ -403,7 +403,32 @@ def create_app(manager: QueueManager,
 
     @app.post("/api/queue/remove")
     def api_queue_remove():
-        return _item_action(manager.remove)
+        """One item (`id`) or several (`ids`); `undo` brings them back."""
+        data = _body()
+        ids = data.get("ids", [data.get("id")])
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
+            return _error("id, or a list of ids, is required", 400)
+        removed, undo = manager.remove_many(ids)
+        return jsonify({"ok": removed > 0, "removed": removed, "undo": undo})
+
+    @app.post("/api/queue/undo")
+    def api_queue_undo():
+        restored = manager.undo(str(_body().get("undo") or ""))
+        if restored is None:
+            return _error("It's too late to undo that.", 410)
+        return jsonify({"restored": restored})
+
+    @app.post("/api/queue/retry-failed")
+    def api_queue_retry_failed():
+        return jsonify({"changed": manager.retry_failed()})
+
+    @app.post("/api/queue/pause-all")
+    def api_queue_pause_all():
+        return jsonify({"changed": manager.pause_all()})
+
+    @app.post("/api/queue/resume-all")
+    def api_queue_resume_all():
+        return jsonify({"changed": manager.resume_all()})
 
     @app.post("/api/queue/retry")
     def api_queue_retry():
@@ -423,7 +448,8 @@ def create_app(manager: QueueManager,
 
     @app.post("/api/queue/clear")
     def api_queue_clear():
-        return jsonify({"removed": manager.clear_finished()})
+        removed, undo = manager.clear_finished()
+        return jsonify({"removed": removed, "undo": undo})
 
     @app.post("/api/queue/start")
     def api_queue_start():

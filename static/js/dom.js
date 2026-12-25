@@ -58,12 +58,34 @@ export function syncChildren(parent, nodes) {
   nodes.forEach((n, ix) => { if (parent.children[ix] !== n) parent.insertBefore(n, parent.children[ix] || null); });
 }
 
-let toastTimer = null;
-export function toast(msg, kind = "") {
-  const existing = $(".toast");
-  if (existing) existing.remove();
-  const node = el("div", { class: `toast ${kind}`, role: kind === "error" ? "alert" : "status" }, msg);
-  document.body.appendChild(node);
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => node.remove(), 4200);
+const TOASTS = 4;               // more than this and the oldest goes
+
+/** Show a short message, above any others still showing. `action` ({ label, run })
+ *  adds a button and more time to press it. Pointing at a message keeps it. */
+export function toast(msg, kind = "", { action = null } = {}) {
+  const box = $("#toasts");
+  for (const old of Array.from(box.children)) if (old.dataset.message === msg) old.close();
+  const cameFrom = document.activeElement;
+  let timer = null;
+  const node = el("div", { class: `toast ${kind}`, role: kind === "error" ? "alert" : "status" }, el("span", {}, msg));
+  node.dataset.message = msg;
+  node.close = () => {
+    clearTimeout(timer);
+    const hadFocus = node.contains(document.activeElement);
+    node.remove();
+    if (hadFocus && cameFrom && document.contains(cameFrom)) cameFrom.focus({ preventScroll: true });
+  };
+  const wait = () => { clearTimeout(timer); timer = setTimeout(node.close, action ? 10000 : 4200); };
+  const hold = () => clearTimeout(timer);
+  if (action) {
+    node.append(
+      el("button", { type: "button", class: "toast-action", onclick: () => { node.close(); action.run(); } }, action.label),
+      el("button", { type: "button", class: "toast-close", "aria-label": "Dismiss", onclick: node.close }, svgEl(ICONS.close, 12)));
+  }
+  for (const [ev, fn] of [["mouseenter", hold], ["focusin", hold], ["mouseleave", wait], ["focusout", wait]]) {
+    node.addEventListener(ev, fn);
+  }
+  box.append(node);
+  while (box.children.length > TOASTS) box.firstElementChild.close();
+  wait();
 }

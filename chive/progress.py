@@ -31,9 +31,9 @@ PROGRESS_TEMPLATE = (
 PROGRESS, POSTPROCESS, ARCHIVED, ON_DISK, FILE, OTHER = (
     "progress", "postprocess", "archived", "on_disk", "file", "other")
 
-AGE_RESTRICTED = "Age-restricted — add cookies under Settings → Access & throughput"
+AGE_RESTRICTED = "Age-restricted — add cookies under Settings → Sign-in"
 
-BOT_CHECK = ("YouTube wants a signed-in browser — choose yours under Settings → Access & throughput, "
+BOT_CHECK = ("YouTube wants a signed-in browser — choose yours under Settings → Sign-in, "
              "then Retry")
 
 FFMPEG_INCOMPLETE = "{} is missing — install the complete ffmpeg package, restart Chive, then Retry"

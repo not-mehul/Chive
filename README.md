@@ -3,7 +3,7 @@
 **ar·chive** — snip the fluff, keep the good stuff.
 
 ![CI](https://github.com/not-mehul/ytarchive/actions/workflows/ci.yml/badge.svg)
-![version](https://img.shields.io/badge/version-1.3.3-84c95c)
+![version](https://img.shields.io/badge/version-1.4.0-84c95c)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 A local web app for archiving **YouTube, podcasts, music and almost any video
@@ -41,8 +41,9 @@ Everything routes through `http://127.0.0.1:8765`.
 - **Library** — browse everything you've archived, search it, filter by
   source, play it in the browser (seekable), save a copy, or delete it.
 - **Queue** — parallel downloads, live progress/speed/ETA (also in the tab
-  title), aggregate stats, pause/resume/cancel/retry, live per-item logs,
-  reveal-in-folder, and optional **desktop notifications**.
+  title, and in a bar that is always in view), aggregate stats,
+  pause/resume/cancel/retry for one item or all, **undo** for anything you
+  take off the queue, live per-item logs, reveal-in-folder, and optional **desktop notifications**.
 - **Design** — an editorial Dusk/Dawn theme, keyboard-accessible (press `/`
   to search), respects reduced motion, a few easter eggs.
 
@@ -139,13 +140,16 @@ $env:CHIVE_PORT="9000"; python server.py
    Videos are pulled in pages of 50.
 2. **Click a thumbnail to queue it instantly** (click again to remove it).
    The page-actions let you queue or unqueue a whole page at once. Use the
-   filter/sort bar to **search titles, filter by duration/views/date, and
+   filter/sort bar to **search titles, filter by length/views/date, and
    sort across the whole channel**.
-3. Open **Settings** (the gear, top-right) to configure everything: SponsorBlock
-   segments and **Remove** vs **Mark as chapters**, quality preset, **Subtitles**,
-   library embedding, cookies, concurrency/archive, the **download path**, the
-   yt-dlp/ffmpeg versions (with an **Update yt-dlp** button), and free disk.
-4. Hit **Start** in the Queue section.
+   **Save as**, beside Fetch, sets the quality of what you queue next.
+3. Open **Settings** (the gear, top-right) for everything else, by section: the
+   **download path**, quality, concurrency/archive; SponsorBlock segments and
+   **Remove** vs **Mark as chapters**; tags and **Subtitles**; music and
+   podcasts; YouTube sign-in (cookies); notifications; and the yt-dlp/ffmpeg
+   versions (with an **Update yt-dlp** button) and free disk.
+4. Hit **Start** in the bar at the bottom, or in the Queue section. **Hold**
+   lets the download in progress finish; **Pause all** stops it too.
 5. Watch live progress and the **aggregate stats** (remaining, speed, archived
    size, ETA). Each row has a **log** button to inspect the yt-dlp output — it
    follows a running download live and is kept across restarts;
@@ -194,7 +198,7 @@ machinery. Already-downloaded episodes are grayed out, just like videos.
 - **Follow** a show (button above the episode grid) to keep it archived:
   *Check for new* queues every episode published since you followed it that
   isn't already downloaded, once — episodes you delete stay deleted. Set
-  *Settings → Podcasts · auto-check* to do that every 1–24 hours (the queue
+  *Settings → Music & podcasts* to do that every 1–24 hours (the queue
   starts by itself when something new turns up).
 - **OPML** — import your subscriptions from another podcast app, or export
   the shows you follow.
@@ -206,7 +210,7 @@ machinery. Already-downloaded episodes are grayed out, just like videos.
 
 ### Notifications
 
-Turn on *Settings → Desktop notifications* to hear about finished and failed
+Turn on *Settings → Notifications* to hear about finished and failed
 downloads, a drained queue, and newly found podcast episodes while Chive is in
 a background tab. The choice is stored in this browser only.
 
@@ -327,7 +331,7 @@ do that on a network you trust.
 │       ├── format.js       #   pure formatting
 │       ├── library.js      #   the Library view & player
 │       ├── notifications.js#   desktop notifications, tab-title progress
-│       └── …               #   api, dom, modal, log viewer, easter eggs
+│       └── …               #   api, dom, modal, settings menu, log viewer, easter eggs
 │   └── fonts/              # self-hosted fonts (OFL)
 └── tests/                  # Python, JS and browser tests
 ```

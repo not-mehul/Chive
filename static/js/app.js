@@ -1,20 +1,22 @@
 // Chive frontend — talks to the local bridge (server.py) over JSON + SSE.
 //
 // Module map: format.js (pure formatting) · queue-model.js (pure queue/event
-// logic) · dom.js · api.js · modal.js · log-viewer.js · library.js ·
-// notifications.js · eggs.js. This file owns the Archive view's state,
+// logic) · dom.js · api.js · modal.js · settings-nav.js · log-viewer.js ·
+// library.js · notifications.js · eggs.js. This file owns the Archive view's state,
 // rendering and bindings, and the view switching.
 
 import { api, post } from "./api.js";
 import { $, ICONS, byDataId, el, svgEl, syncChildren, toast } from "./dom.js";
 import { initEasterEggs } from "./eggs.js";
-import { activeFilters, fmtBytes, fmtClock, fmtDate, fmtDuration, fmtViews, plural } from "./format.js";
+import { activeFilters, fmtBytes, fmtClock, fmtDate, fmtDuration, fmtViews, minutesToSeconds, plural,
+  secondsToMinutes } from "./format.js";
 import { focusLibrarySearch, initLibrary, onLibraryChanged, showLibrary } from "./library.js";
 import { initLogViewer, openLog, showStaticLog } from "./log-viewer.js";
 import { closeModal, initModals, openModal } from "./modal.js";
 import { initNotifications, notify, updateTitle } from "./notifications.js";
-import { applyQueueEvent, isIndeterminate, itemKey, newlyCompleted, queueStats, queuedKeys,
+import { applyQueueEvent, isIndeterminate, itemKey, newlyCompleted, queueStats, queueSummary, queuedKeys,
   statusText } from "./queue-model.js";
+import { initSettingsNav, showSettingsSection } from "./settings-nav.js";
 
 const EMPTY_FILTERS = { durationMin: "", durationMax: "", viewsMin: "", viewsMax: "", dateFrom: "", dateTo: "" };
 
@@ -57,7 +59,7 @@ const state = {
   filtered: false,
   ignoreShorts: true,
   videos: [],
-  // Clicking a card queues/unqueues it directly, so "selected" == queued.
+  // Clicking a card queues or unqueues it directly.
   queuedKeys: new Set(),
   clicks: new Map(),       // itemKey → queued?, for clicks the queue doesn't reflect yet
   videoByKey: new Map(),   // itemKey → card payload, for unqueue/bulk lookups
@@ -69,6 +71,7 @@ const state = {
   sponsorblock: new Set(["sponsor", "selfpromo"]),
   sbMode: "remove",
   queue: [],
+  picked: new Set(),      // ids of the queue rows that are ticked
   running: false,
   history: [],
   concurrency: 1,
@@ -101,11 +104,20 @@ function renderSponsorBlock() {
     input.addEventListener("change", () => {
       if (input.checked) state.sponsorblock.add(catId);
       else state.sponsorblock.delete(catId);
+      renderSbSummary();
       persistChoices();
     });
     const box = el("span", { class: "box" }, [svgEl(ICONS.check, 12)]);
     grid.appendChild(el("label", { class: "check", for: id }, [input, box, label]));
   }
+  renderSbSummary();
+}
+
+/** Next to Fetch: what SponsorBlock will do to the next thing you queue. */
+function renderSbSummary() {
+  const n = state.sponsorblock.size;
+  $("#quick-sb").textContent = `SponsorBlock: ${n
+    ? `${state.sbMode === "mark" ? "marks" : "cuts"} ${plural(n, "kind")} of segment` : "off"}`;
 }
 
 function renderSbMode() {
@@ -114,12 +126,37 @@ function renderSbMode() {
     b.classList.toggle("active", on);
     b.setAttribute("aria-checked", on ? "true" : "false");
   });
+  renderSbSummary();
 }
 
-function selectQuality(id) {
+/** The choice beside Fetch: a video quality, or the format for music. */
+function renderQuickQuality() {
+  const music = state.mode === "music";
+  const choices = music ? state.musicFormats : state.qualities;
+  const sel = $("#quick-quality");
+  sel.replaceChildren(...choices.map((q) => el("option", { value: q.id }, q.label)));
+  sel.value = music ? state.musicFormat : state.quality;
+}
+
+function pickQuick(id) {
+  if (state.mode === "music") setMusicFormat(id);
+  else setQuality(id);
+}
+
+function setMusicFormat(id) {
+  state.musicFormat = id;
+  renderMusicFormat();
+  saveSettings({ music_format: id });
+}
+
+function setQuality(id) {
   state.quality = id;
   renderQuality();
   persistChoices();
+}
+
+function selectQuality(id) {
+  setQuality(id);
   const active = $("#quality-seg button.active");
   if (active) active.focus();
 }
@@ -146,6 +183,7 @@ function renderQuality() {
   });
   const current = qs.find((q) => q.id === state.quality);
   $("#quality-hint").textContent = current ? current.hint : "";
+  renderQuickQuality();
 }
 
 function renderMusicFormat() {
@@ -154,12 +192,13 @@ function renderMusicFormat() {
     const on = f.id === state.musicFormat;
     return el("button", { type: "button", role: "radio", class: on ? "active" : "",
       "aria-checked": on ? "true" : "false",
-      onclick: () => { state.musicFormat = f.id; renderMusicFormat(); saveSettings({ music_format: f.id }); } },
+      onclick: () => setMusicFormat(f.id) },
     f.label);
   }));
   const cur = state.musicFormats.find((f) => f.id === state.musicFormat);
   $("#music-format-hint").textContent = cur ? cur.hint : "";
   $("#music-keep-full").checked = state.musicKeepFull;
+  renderQuickQuality();
   const sel = $("#sync-hours");
   if (sel.options.length !== state.syncChoices.length) {
     sel.replaceChildren(...state.syncChoices.map((h) =>
@@ -383,7 +422,8 @@ function setMode(mode) {
   const gf = $("#grid-filter");
   gf.value = "";
   gf.placeholder = m.filter;
-  $("#select-page").title = m.queueAll;
+  for (const b of paged("all")) b.title = m.queueAll;
+  renderQuickQuality();
   $("#src-title").textContent = m.title;
   setHint(m.hint);
   hideResults();
@@ -492,15 +532,44 @@ function filterPayload({ filter, sort, filters: f }) {
 const FILTER_INPUTS = { durationMin: "#f-dur-min", durationMax: "#f-dur-max", viewsMin: "#f-views-min",
   viewsMax: "#f-views-max", dateFrom: "#f-date-from", dateTo: "#f-date-to" };
 
+const LENGTHS = new Set(["durationMin", "durationMax"]);
+
+/** What the filter fields say, applied yet or not. */
+function typedFilters() {
+  return Object.fromEntries(Object.entries(FILTER_INPUTS).map(([key, sel]) => {
+    const v = $(sel).value.trim();
+    return [key, LENGTHS.has(key) ? minutesToSeconds(v) : v];
+  }));
+}
+
+const LENGTH_PRESETS = [["Under 10 min", "", "600"], ["10–30 min", "600", "1800"],
+  ["30–60 min", "1800", "3600"], ["Over 1 hour", "3600", ""]];
+
+function renderLengthPresets() {
+  const { durationMin, durationMax } = state.wanted.filters;
+  const box = $("#length-presets");
+  if (!box.children.length) {
+    box.append(...LENGTH_PRESETS.map(([label, min, max]) => el("button", { type: "button", class: "chip",
+      onclick: (e) => load({ filters: { ...typedFilters(),
+        ...(e.currentTarget.getAttribute("aria-pressed") === "true"
+          ? { durationMin: "", durationMax: "" } : { durationMin: min, durationMax: max }) } }) }, label)));
+  }
+  LENGTH_PRESETS.forEach(([, min, max], ix) =>
+    box.children[ix].setAttribute("aria-pressed", String(durationMin === min && durationMax === max)));
+}
+
 /** The sort menu, the filter fields and the tags of the filters in use. */
 let filtersInFields = EMPTY_FILTERS;
 function renderFilters() {
   const { sort, filters } = state.wanted;
   $("#sort-select").value = sort;
   if (filters !== filtersInFields) {        // else leave edits that aren't applied yet
-    for (const [key, sel] of Object.entries(FILTER_INPUTS)) $(sel).value = filters[key];
+    for (const [key, sel] of Object.entries(FILTER_INPUTS)) {
+      $(sel).value = LENGTHS.has(key) ? secondsToMinutes(filters[key]) : filters[key];
+    }
     filtersInFields = filters;
   }
+  renderLengthPresets();
   const active = activeFilters(filters);
   $("#filters-n").textContent = active.length ? ` · ${active.length}` : "";
   const box = $("#active-filters");
@@ -752,19 +821,41 @@ function showVideos(data, view, filtered) {
   $("#grid-section").hidden = false;
 }
 
+/** The page controls named `part`: there is a set above the grid and one below. */
+const paged = (part) => document.querySelectorAll(`.pager [data-page="${part}"]`);
+
+function showOnPagers(part, text) {
+  for (const n of paged(part)) n.textContent = text;
+}
+
+/** Turn the page. From below the grid, go up to where the new page starts. */
+async function turnPage(by, button) {
+  const shown = state.view;
+  const below = button.closest("#grid-section");
+  await load({ page: Math.max(1, state.wanted.page + by) });
+  if (state.view === shown) return;
+  if (below) $("#channel-meta").scrollIntoView({ block: "start" });
+  if (!below && !button.disabled) return;
+  const [same, other] = by > 0 ? ["#next-page", "#prev-page"] : ["#prev-page", "#next-page"];
+  $($(same).disabled ? other : same).focus({ preventScroll: true });
+}
+
 function renderMeta(data) {
-  $("#meta-page").textContent = data.total_pages ? `${data.page} / ${data.total_pages}` : String(data.page);
-  $("#meta-count").textContent = String(data.count || 0);
-  updateSelectedCount();
-  $("#prev-page").disabled = state.view.page <= 1;
+  showOnPagers("number", data.total_pages ? `${data.page} / ${data.total_pages}` : String(data.page));
+  showOnPagers("count", String(data.count || 0));
+  updateQueuedCount();
+  let last;
   if (state.filtered) {
-    $("#next-page").disabled = state.view.page >= (data.total_pages || 1);
+    last = state.view.page >= (data.total_pages || 1);
   } else {
     // Page off the raw window, not the post-Shorts count: a page of hidden
     // Shorts still has more pages behind it.
     const windowSize = data.page_entries != null ? data.page_entries : (data.count || 0);
-    $("#next-page").disabled = windowSize < (data.page_size || 50);
+    last = windowSize < (data.page_size || 50);
   }
+  for (const b of paged("prev")) b.disabled = state.view.page <= 1;
+  for (const b of paged("next")) b.disabled = last;
+  $("#grid-section .pager").hidden = !state.videos.length;
   const count = $("#filter-count");
   if (state.mode === "podcast" && data.total != null) count.textContent = plural(data.total, "episode");
   else if (data.filtered) {
@@ -785,7 +876,7 @@ function renderGrid() {
   }
   empty.hidden = true;
   for (const v of state.videos) grid.appendChild(renderCard(v));
-  updateSelectedCount();
+  updateQueuedCount();
 }
 
 function renderCard(v) {
@@ -867,7 +958,7 @@ function syncCards() {
   state.queuedKeys = keys;
   const cards = $("#video-grid").children;
   state.videos.forEach((v, ix) => { if (cards[ix]) paintCard(cards[ix], v); });
-  updateSelectedCount();
+  updateQueuedCount();
 }
 
 /** Show cards as queued (or not) while `request` asks the server for it. */
@@ -888,8 +979,8 @@ async function expectQueued(keys, on, request) {
   }
 }
 
-function updateSelectedCount() {
-  $("#meta-selected").textContent = String(state.videos.filter((v) => state.queuedKeys.has(itemKey(v))).length);
+function updateQueuedCount() {
+  showOnPagers("queued", String(state.videos.filter((v) => state.queuedKeys.has(itemKey(v))).length));
 }
 
 const EXTRA_FIELDS = {
@@ -947,8 +1038,9 @@ async function clearPageSelection() {
   const onPage = new Set(state.videos.map(itemKey));
   const removable = state.queue.filter((q) => isWaiting(q) && onPage.has(itemKey(q)));
   if (!removable.length) { toast("Nothing queued on this page to remove.", "notice"); return; }
-  await expectQueued(removable.map(itemKey), false,
-    () => Promise.allSettled(removable.map((q) => post("/api/queue/remove", { id: q.id }))));
+  try {
+    await expectQueued(removable.map(itemKey), false, () => removeFromQueue(removable.map((q) => q.id)));
+  } catch (err) { toast(err.message, "error"); }
 }
 
 // ---------- the queue ----------
@@ -971,6 +1063,54 @@ function renderQueueHeader() {
   const empty = $("#queue-empty");
   if (!state.queue.length && empty.hidden) freshEmptyLine();
   empty.hidden = state.queue.length > 0;
+  renderQueueTools();
+}
+
+/** Hide or show buttons; the keyboard focus moves on if its button goes. */
+function showOnly(shown) {
+  const focus = document.activeElement;
+  for (const [sel, on] of shown) $(sel).hidden = !on;
+  if (!focus || !focus.hidden) return;
+  const near = focus.closest(".queue-bar, .queue-tools");
+  const next = near && Array.from(near.querySelectorAll("button, input")).find((b) => b.offsetParent !== null);
+  (next || $("#q-title")).focus({ preventScroll: true });
+}
+
+/** The actions on many items at once: only those with something to act on. */
+function renderQueueTools() {
+  const ids = new Set(state.queue.map((i) => i.id));
+  for (const id of state.picked) if (!ids.has(id)) state.picked.delete(id);
+  const s = queueStats(state.queue);
+  const n = state.picked.size;
+  $("#queue-tools").hidden = !state.queue.length;
+  const all = $("#q-all");
+  all.checked = n > 0 && n === state.queue.length;
+  all.indeterminate = n > 0 && !all.checked;
+  $("#q-picked").textContent = n ? `${n} selected` : "Select all";
+  $("#q-retry-failed").textContent = `Retry ${s.failed} failed`;
+  showOnly([["#q-remove-picked", n], ["#q-retry-failed", s.failed], ["#q-pause-all", s.active + s.waiting],
+    ["#q-resume-all", s.paused], ["#q-clear", s.done + s.failed + s.cancelled]]);
+}
+
+/** The bar at the bottom of the window, and the note on a stopped queue. */
+let barAction = null;
+const BAR_BUTTONS = { start: "Start", hold: "Hold", resume: "Resume all", retry: "Retry failed" };
+function renderQueueBar(s = queueStats(state.queue)) {
+  const { head, detail, action } = queueSummary(s, state.running);
+  const say = (sel, text) => { if ($(sel).textContent !== text) $(sel).textContent = text; };   // it is read aloud
+  say("#qb-head", head);
+  say("#qb-detail", detail);
+  $("#qb-rate").textContent = s.active && s.speed > 0
+    ? `${fmtBytes(s.speed)}/s${s.eta != null ? ` · ${fmtClock(s.eta)} left` : ""}` : "";
+  const bar = $("#qb-progress");
+  bar.setAttribute("aria-valuenow", String(s.percent));
+  bar.firstElementChild.style.width = `${s.percent}%`;
+  barAction = action;
+  say("#qb-go", BAR_BUTTONS[action] || "");
+  $("#qb-go").classList.toggle("btn-primary", action !== "hold");
+  $("#qb-go").classList.toggle("btn-ghost", action === "hold");
+  showOnly([["#qb-go", action]]);
+  $("#q-note").hidden = state.running || !s.waiting;
 }
 
 function renderQueue() {
@@ -986,9 +1126,9 @@ function renderQueue() {
 }
 
 /** Run `change` on the queue's rows without losing the keyboard focus: a row's
- *  buttons are rebuilt when its status changes, and rows come and go. */
+ *  controls are rebuilt when its status changes, and rows come and go. */
 function keepRowFocus(change) {
-  const button = document.activeElement && document.activeElement.closest("#queue-list .qitem button");
+  const button = document.activeElement && document.activeElement.closest("#queue-list .qitem :is(button, input)");
   if (!button) { change(); return; }
   const rows = () => Array.from(document.querySelectorAll("#queue-list .qitem"));
   const row = button.closest(".qitem");
@@ -997,16 +1137,17 @@ function keepRowFocus(change) {
   if (document.activeElement === button) return;
   const left = rows();
   const target = byDataId(".qitem", row.dataset.id) || left[Math.min(ix, left.length - 1)];
-  const next = target && (target.querySelector(`button[data-action="${button.dataset.action}"]:not(:disabled)`)
+  const next = target && (target.querySelector(`[data-action="${button.dataset.action}"]:not(:disabled)`)
     || target.querySelector("button:not(:disabled)"));
   (next || $(".queue-controls button:not([hidden])")).focus({ preventScroll: true });
 }
 
 function renderQueueStats() {
+  const s = queueStats(state.queue);
+  renderQueueBar(s);
   const bar = $("#queue-stats");
   bar.hidden = !state.queue.length;
   if (bar.hidden) return;
-  const s = queueStats(state.queue);
   $("#stat-remaining").textContent = String(s.remaining);
   $("#stat-done").textContent = String(s.done);
   $("#stat-speed").textContent = s.speed > 0 ? `${fmtBytes(s.speed)}/s` : "—";
@@ -1034,6 +1175,14 @@ function actionButton(action, title, icon, onclick, extra = {}) {
 
 function renderQItem(it) {
   const node = el("div", { class: `qitem ${it.status}`, "data-id": it.id, "data-status": it.status });
+  const pick = el("input", { type: "checkbox", "data-action": "pick", "aria-label": `Select ${it.title || it.video_id}` });
+  pick.checked = state.picked.has(it.id);
+  pick.addEventListener("change", () => {
+    if (pick.checked) state.picked.add(it.id);
+    else state.picked.delete(it.id);
+    renderQueueTools();
+  });
+  node.appendChild(el("label", { class: "check qpick" }, [pick, el("span", { class: "box" }, [svgEl(ICONS.check, 12)])]));
   node.appendChild(el("div", { class: "qthumb" },
     it.thumbnail ? el("img", { src: it.thumbnail, alt: "", loading: "lazy" }) : null));
 
@@ -1069,7 +1218,7 @@ function renderQItem(it) {
   add(it.status === "failed" || it.status === "cancelled", "retry", "Retry", ICONS.retry, () => itemAction("retry", it.id));
   add(it.status === "completed", "reveal", "Reveal in folder", ICONS.folder, () => itemAction("reveal", it.id));
   add(it.status !== "pending", "log", "View log", ICONS.log, () => openLog(it.id, title));
-  add(true, "remove", "Remove", ICONS.close, () => itemAction("remove", it.id), { disabled: it.status === "downloading" });
+  add(true, "remove", "Remove", ICONS.close, () => tryTo(() => removeFromQueue([it.id])), { disabled: it.status === "downloading" });
   node.appendChild(actions);
   return node;
 }
@@ -1106,15 +1255,56 @@ function updateRow(node, it) {
   return node;
 }
 
+async function tryTo(work) {
+  try { return await work(); } catch (err) { toast(err.message, "error"); return null; }
+}
+
 async function itemAction(action, id) {
-  try { await post(`/api/queue/${action}`, { id }); } catch (err) { toast(err.message, "error"); }
+  const r = await tryTo(() => post(`/api/queue/${action}`, { id }));
+  if (r && r.ok && (action === "retry" || action === "resume-item")) sayIfStopped(1);
+}
+
+/** Retry and Resume only put items back in line. */
+function sayIfStopped(n) {
+  if (n && !state.running) {
+    toast(`Back in line. The queue is stopped, so ${n === 1 ? "it waits" : "they wait"} until you start it.`, "notice",
+      { action: { label: "Start", run: startQueue } });
+  }
+}
+
+const startQueue = () => tryTo(() => post("/api/queue/start"));
+const holdQueue = () => tryTo(() => post("/api/queue/pause"));
+
+async function putBackAll(which) {
+  const r = await tryTo(() => post(`/api/queue/${which}`));
+  if (r) sayIfStopped(r.changed);
+}
+const retryFailed = () => putBackAll("retry-failed");
+const resumeAll = () => putBackAll("resume-all");
+const pauseAll = () => tryTo(() => post("/api/queue/pause-all"));
+
+function offerUndo(message, undo) {
+  toast(message, "", undo ? { action: { label: "Undo", run: () => tryTo(() => post("/api/queue/undo", { undo })) } } : {});
+}
+
+/** Throws if the server can't be asked. */
+async function removeFromQueue(ids) {
+  const { removed, undo } = await post("/api/queue/remove", { ids });
+  if (removed) offerUndo(`Removed ${plural(removed, "item")} from the queue.`, undo);
+  const left = ids.length - removed;
+  if (left) toast(`${plural(left, "item is", "items are")} still downloading. Cancel first, then remove.`, "notice");
 }
 
 async function clearFinished() {
-  const finished = state.queue.filter((i) => ["completed", "failed", "cancelled"].includes(i.status)).length;
-  if (!finished) { toast("Nothing finished to clear.", "notice"); return; }
-  if (!confirm(`Remove ${plural(finished, "finished item")} from the queue?`)) return;
-  try { await post("/api/queue/clear"); } catch (err) { toast(err.message, "error"); }
+  const r = await tryTo(() => post("/api/queue/clear"));
+  if (r && r.removed) offerUndo(`Cleared ${plural(r.removed, "finished item")}. The files stay.`, r.undo);
+}
+
+/** Go to the queue itself, from wherever you are. */
+function showQueue() {
+  setView("archive");
+  $("#q-title").scrollIntoView({ block: "start" });
+  $("#q-title").focus({ preventScroll: true });
 }
 
 function setRunning(running) {
@@ -1125,6 +1315,7 @@ function setRunning(running) {
   start.hidden = running;
   hold.hidden = !running;
   if (hadFocus) (running ? hold : start).focus({ preventScroll: true });
+  renderQueueBar();
 }
 
 // ---------- live events (SSE) ----------
@@ -1178,6 +1369,7 @@ function handleEvent(payload) {
     patchQItem(r.item);
     renderQueueStats();
     if (r.statusChanged) {
+      renderQueueTools();
       syncCards();
       announce(r.item);
     }
@@ -1301,11 +1493,14 @@ function bindSource() {
     state.ignoreShorts = e.target.checked;
     if (state.wanted.url) load({ page: state.wanted.page });
   });
-  $("#prev-page").addEventListener("click", () => load({ page: Math.max(1, state.wanted.page - 1) }));
-  $("#next-page").addEventListener("click", () => load({ page: state.wanted.page + 1 }));
+  for (const [part, by] of [["prev", -1], ["next", 1]]) {
+    for (const b of paged(part)) b.addEventListener("click", () => turnPage(by, b));
+  }
+  for (const b of paged("all")) b.addEventListener("click", selectPage);
+  for (const b of paged("none")) b.addEventListener("click", clearPageSelection);
+  $("#quick-quality").addEventListener("change", (e) => pickQuick(e.target.value));
+  $("#quick-sb").addEventListener("click", () => openSettings("sponsorblock"));
   $("#list-more").addEventListener("click", () => { if (state.listMore) state.listMore(); });
-  $("#select-page").addEventListener("click", selectPage);
-  $("#clear-selection").addEventListener("click", clearPageSelection);
 
   // Title search (debounced) — whole channel for YouTube, the feed for podcasts.
   $("#grid-filter").addEventListener("input", () => {
@@ -1319,15 +1514,21 @@ function bindSource() {
     e.currentTarget.classList.toggle("active", !adv.hidden);
     e.currentTarget.setAttribute("aria-expanded", String(!adv.hidden));
   });
-  $("#apply-filters").addEventListener("click", () => load({
-    filters: Object.fromEntries(Object.entries(FILTER_INPUTS).map(([key, sel]) => [key, $(sel).value.trim()])),
-  }));
+  $("#apply-filters").addEventListener("click", () => load({ filters: typedFilters() }));
   $("#reset-filters").addEventListener("click", () => load({ filters: { ...EMPTY_FILTERS } }));
+}
+
+/** Open Settings where it was left, or at a section. */
+function openSettings(section) {
+  openModal($("#settings-modal"));
+  if (section) showSettingsSection(section, { focus: true });
+  checkHealth();
 }
 
 function bindSettings() {
   const modal = $("#settings-modal");
-  $("#settings-btn").addEventListener("click", () => { openModal(modal); checkHealth(); });
+  initSettingsNav();
+  $("#settings-btn").addEventListener("click", () => openSettings());
   $("#settings-close").addEventListener("click", () => closeModal(modal));
 
   $("#sb-mode-seg").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
@@ -1381,9 +1582,23 @@ function bindFollows() {
 }
 
 function bindQueue() {
-  $("#q-start").addEventListener("click", () => post("/api/queue/start").catch((err) => toast(err.message, "error")));
-  $("#q-pause").addEventListener("click", () => post("/api/queue/pause").catch((err) => toast(err.message, "error")));
+  $("#q-start").addEventListener("click", startQueue);
+  $("#q-pause").addEventListener("click", holdQueue);
   $("#q-clear").addEventListener("click", clearFinished);
+  $("#q-retry-failed").addEventListener("click", retryFailed);
+  $("#q-pause-all").addEventListener("click", pauseAll);
+  $("#q-resume-all").addEventListener("click", resumeAll);
+  $("#q-remove-picked").addEventListener("click", () => tryTo(() => removeFromQueue(Array.from(state.picked))));
+  $("#q-all").addEventListener("change", (e) => {
+    state.picked = new Set(e.target.checked ? state.queue.map((i) => i.id) : []);
+    for (const row of document.querySelectorAll("#queue-list .qitem")) {
+      row.querySelector('[data-action="pick"]').checked = e.target.checked;
+    }
+    renderQueueTools();
+  });
+  $("#qb-show").addEventListener("click", showQueue);
+  $("#qb-go").addEventListener("click", () =>
+    ({ start: startQueue, hold: holdQueue, resume: resumeAll, retry: retryFailed })[barAction]?.());
 }
 
 async function init() {

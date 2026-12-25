@@ -7,7 +7,7 @@ const stack = [];   // [{ overlay, returnTo, onClose }]
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 function focusables(overlay) {
-  return Array.from(overlay.querySelectorAll(FOCUSABLE)).filter((n) => n.offsetParent !== null);
+  return Array.from(overlay.querySelectorAll(FOCUSABLE)).filter((n) => n.offsetParent !== null && n.tabIndex >= 0);
 }
 
 function isOpen(overlay) {
