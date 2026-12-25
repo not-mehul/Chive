@@ -69,13 +69,17 @@ def runner_cmd() -> list[str] | None:
 class Ffmpeg:
     path: str | None = None             # one that runs
     version: str | None = None
-    clean_env: bool = False             # it only starts without _LIBRARY_VARS
+    libraries: str | None = None        # it only starts with this LD_LIBRARY_PATH ("" = with none)
     problem: str | None = None          # why there is none
 
 
 # They make programs load other libraries than their own. Some terminals and
 # Python distributions set them, and the system's ffmpeg then doesn't start.
 _LIBRARY_VARS = ("LD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES")
+# Inside a Flatpak app (an editor's terminal, say) the app's own libraries come
+# first even without such a setting; the system's ffmpeg needs the system's.
+_FLATPAK = os.path.exists("/.flatpak-info")
+_SYSTEM_LIBRARIES = f"/usr/lib/{os.uname().machine}-linux-gnu:/usr/lib" if hasattr(os, "uname") else ""
 _USUAL_FOLDERS = () if sys.platform == "win32" else ("/usr/bin", "/usr/local/bin", "/opt/homebrew/bin")
 _ffmpeg: tuple[float, Ffmpeg] | None = None
 
@@ -95,17 +99,25 @@ def ffmpeg() -> Ffmpeg:
 def _find_ffmpeg() -> Ffmpeg:
     folders = [*os.environ.get("PATH", "").split(os.pathsep), *_USUAL_FOLDERS]
     paths = dict.fromkeys(p for p in (shutil.which("ffmpeg", path=f) for f in folders if f) if p)
+    attempts: list[str | None] = [None]
+    if any(os.environ.get(v) for v in _LIBRARY_VARS):
+        attempts.append("")
+    if _FLATPAK:
+        attempts.append(_SYSTEM_LIBRARIES)
     problem = None
     for path in paths:
-        for clean_env in ((False, True) if any(os.environ.get(v) for v in _LIBRARY_VARS) else (False,)):
-            version, why = _try_ffmpeg(path, _without_library_vars(os.environ) if clean_env else None)
+        for libraries in attempts:
+            version, why = _try_ffmpeg(path, _with_libraries(os.environ, libraries))
             if version:
-                return Ffmpeg(path, version, clean_env)
+                return Ffmpeg(path, version, libraries)
             problem = problem or f"{path} doesn't start: {why}"
+    if problem and _FLATPAK:
+        problem = ("Chive runs inside a Flatpak app, where ffmpeg doesn't start. "
+                   f"Start Chive from your system's own terminal instead. ({problem})")
     return Ffmpeg(problem=problem or "ffmpeg is not installed")
 
 
-def _try_ffmpeg(path: str, env: dict[str, str] | None) -> tuple[str | None, str]:
+def _try_ffmpeg(path: str, env: dict[str, str]) -> tuple[str | None, str]:
     """(version, why not). The same call yt-dlp makes to see if ffmpeg works."""
     try:
         r = subprocess.run([path, "-bsfs"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -119,8 +131,11 @@ def _try_ffmpeg(path: str, env: dict[str, str] | None) -> tuple[str | None, str]
     return (m[1][:24] if m else "ok"), ""
 
 
-def _without_library_vars(env) -> dict[str, str]:
-    return {k: v for k, v in env.items() if k not in _LIBRARY_VARS}
+def _with_libraries(env, libraries: str | None) -> dict[str, str]:
+    if libraries is None:
+        return dict(env)
+    env = {k: v for k, v in env.items() if k not in _LIBRARY_VARS}
+    return {**env, "LD_LIBRARY_PATH": libraries} if libraries else env
 
 
 def ffmpeg_args() -> list[str]:
@@ -130,8 +145,7 @@ def ffmpeg_args() -> list[str]:
 
 
 def download_env() -> dict[str, str]:
-    env = utf8_env()
-    return _without_library_vars(env) if ffmpeg().clean_env else env
+    return _with_libraries(utf8_env(), ffmpeg().libraries)
 
 
 def ffprobe_available() -> bool:

@@ -33,7 +33,7 @@ PROGRESS, POSTPROCESS, ARCHIVED, ON_DISK, FILE, OTHER = (
 
 AGE_RESTRICTED = "Age-restricted — add cookies under Settings → Access & throughput"
 
-BOT_CHECK = ("YouTube wants a signed-in browser — choose yours under Settings → Access & throughput → Cookies, "
+BOT_CHECK = ("YouTube wants a signed-in browser — choose yours under Settings → Access & throughput, "
              "then Retry")
 
 FFMPEG_INCOMPLETE = "{} is missing — install the complete ffmpeg package, restart Chive, then Retry"

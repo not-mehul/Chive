@@ -3,6 +3,13 @@
 All notable changes to Chive are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.3] — 2026-12-25
+
+### Fixed
+- ffmpeg starts when Chive is run from the terminal of a Flatpak app, such as
+  a code editor. The app's own libraries used to stop it.
+- YouTube's "confirm you're not a bot" points to the cookie setting.
+
 ## [1.3.2] — 2026-12-25
 
 ### Fixed
@@ -10,8 +17,7 @@ All notable changes to Chive are documented here. This project adheres to
   really starts. It skips a broken one that comes first on the PATH, and
   ignores library settings (such as `LD_LIBRARY_PATH`) that keep it from
   starting. If none works, the main page and the item say why.
-- A download refused with HTTP 403, or with YouTube's “confirm you’re not a
-  bot”, says what to do about it.
+- A download refused with HTTP 403 says what to do about it.
 
 ## [1.3.1] — 2026-12-25
 

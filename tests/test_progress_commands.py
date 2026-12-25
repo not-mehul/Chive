@@ -159,6 +159,16 @@ class FindFfmpegTests(unittest.TestCase):
         fine = self._ffmpeg("echo ffmpeg version 7")
         self.assertIn("LD_LIBRARY_PATH", self._find(fine, LD_LIBRARY_PATH="/snap/x")[2])     # left alone
 
+    def test_inside_a_flatpak_app_it_gets_the_systems_libraries(self):
+        picky = self._ffmpeg('case "$LD_LIBRARY_PATH" in /usr/lib/*) echo ffmpeg version 7;; *) echo no >&2; exit 1; esac')
+        with mock.patch.object(ytdlp, "_FLATPAK", True):
+            found, _, env = self._find(picky)
+            self.assertEqual((found.path, env["LD_LIBRARY_PATH"]), (str(picky), ytdlp._SYSTEM_LIBRARIES))
+            hopeless, _, _ = self._find(self._ffmpeg("echo no library >&2; exit 1"))
+        self.assertIn("Flatpak", hopeless.problem)
+        self.assertIn("no library", hopeless.problem)
+        self.assertIsNone(self._find(picky)[0].path)              # elsewhere, nothing is forced
+
     def test_the_problem_is_named(self):
         self.assertIn("no library", self._find(self._ffmpeg("echo no library >&2; exit 127"))[0].problem)
         self.assertEqual(self._find()[0].problem, "ffmpeg is not installed")
