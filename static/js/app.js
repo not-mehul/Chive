@@ -8,6 +8,7 @@
 import { api, post } from "./api.js";
 import { $, ICONS, byDataId, el, svgEl, syncChildren, toast } from "./dom.js";
 import { initEasterEggs } from "./eggs.js";
+import { blossomBurst, drawPatch } from "./garden.js";
 import { activeFilters, fmtBytes, fmtClock, fmtDate, fmtDuration, fmtTime, fmtViews, minutesToSeconds, plural,
   secondsToMinutes } from "./format.js";
 import { focusLibrarySearch, initLibrary, onLibraryChanged, showLibrary } from "./library.js";
@@ -27,17 +28,17 @@ const EMPTY_FILTERS = { durationMin: "", durationMax: "", viewsMin: "", viewsMax
 const EMPTY_VIEW = { url: "", podcast: null, page: 1, filter: "", sort: "newest", filters: EMPTY_FILTERS };
 
 const MODES = {
-  youtube: { title: "Channel or playlist", placeholder: "URL, @handle, or a channel name to search…",
+  youtube: { title: "Save a channel or playlist", placeholder: "URL, @handle, or a channel name to search…",
     filter: "Search titles across the whole channel…", queueAll: "Queue every video on this page",
     hint: "Paste a channel/playlist URL or an @handle, or type a name to search. Click a thumbnail to queue it." },
-  podcast: { title: "Find a podcast", placeholder: "Search podcasts by name…",
+  podcast: { title: "Save a podcast", placeholder: "Search podcasts by name…",
     filter: "Search episode titles…", queueAll: "Queue every episode of this podcast",
     hint: "Search a podcast, pick a show, then click episodes to queue them — or queue the whole feed." },
-  music: { title: "Albums & tracks", placeholder: "Album/playlist URL, or an album to search…",
+  music: { title: "Save an album or track", placeholder: "Album/playlist URL, or an album to search…",
     filter: "Filter these results…", queueAll: "Queue everything listed",
     hint: "Paste a YouTube Music, Bandcamp or SoundCloud album/playlist, or a full-album video — "
       + "or search. Full albums are split into tagged tracks by chapter." },
-  web: { title: "Any site", placeholder: "Link to a video or playlist on any site yt-dlp supports…",
+  web: { title: "Save from any site", placeholder: "Link to a video or playlist on any site yt-dlp supports…",
     filter: "Filter these results…", queueAll: "Queue everything listed",
     hint: "Vimeo, Twitch VODs, SoundCloud, news sites and more — anything yt-dlp supports. "
       + "Saved under Web/<site>/." },
@@ -936,7 +937,7 @@ function renderCard(v) {
     el("div", { class: "thumb-wrap" }, [
       v.thumbnail ? el("img", { src: v.thumbnail, alt: "", loading: "lazy" }) : null,
       v.duration ? el("span", { class: "thumb-badge" }, fmtDuration(v.duration)) : null,
-      el("span", { class: "thumb-mark" }, [svgEl(ICONS.check)]),
+      el("span", { class: "thumb-mark" }, [svgEl(ICONS.check), svgEl(ICONS.plus)]),
       el("span", { class: "dl-badge" }, [svgEl(ICONS.check, 12), "In library"]),
     ]),
     el("div", { class: "card-body" }, [
@@ -1102,7 +1103,7 @@ const EMPTY_LINES = [
 ];
 
 function freshEmptyLine() {
-  $("#queue-empty").textContent = EMPTY_LINES[(Math.random() * EMPTY_LINES.length) | 0];
+  $("#queue-empty-line").textContent = EMPTY_LINES[(Math.random() * EMPTY_LINES.length) | 0];
 }
 
 function renderQueueHeader() {
@@ -1157,6 +1158,7 @@ function renderQueueBar(s = queueStats(state.queue)) {
   const bar = $("#qb-progress");
   bar.setAttribute("aria-valuenow", String(s.percent));
   bar.firstElementChild.style.width = `${s.percent}%`;
+  drawPatch($("#patch"), state.queue);
   barAction = action;
   say("#qb-go", BAR_BUTTONS[action] || "");
   $("#qb-go").classList.toggle("btn-primary", action !== "hold");
@@ -1446,6 +1448,7 @@ function announce(it) {
   const { remaining } = queueStats(state.queue);
   if (state.remainingBefore > 0 && remaining === 0) {
     const { done, failed } = queueStats(state.queue);
+    if (done && !failed) blossomBurst(24);
     notify("Queue finished", `${plural(done, "download")} complete${failed ? `, ${failed} failed` : ""}.`, "queue");
   }
 }
@@ -1554,9 +1557,9 @@ function bindViews() {
   setView(location.hash === "#library" ? "library" : "archive");
 }
 
-// ---------- theme (Dusk ⇄ Dawn) ----------
+// ---------- theme (light ⇄ dark) ----------
 
-const THEME_COLORS = { dark: "#0f0d0b", light: "#efe6d8" };
+const THEME_COLORS = { dark: "#0f1a13", light: "#ffffff" };
 
 function applyTheme(mode) {
   const light = mode === "light";
@@ -1565,7 +1568,7 @@ function applyTheme(mode) {
   document.querySelector('meta[name="theme-color"]').setAttribute("content", light ? THEME_COLORS.light : THEME_COLORS.dark);
   const tog = $("#theme-toggle");
   tog.setAttribute("aria-checked", light ? "true" : "false");
-  tog.setAttribute("aria-label", light ? "Switch to Dusk (dark) theme" : "Switch to Dawn (light) theme");
+  tog.setAttribute("aria-label", light ? "Switch to the dark theme" : "Switch to the light theme");
 }
 
 function initTheme() {

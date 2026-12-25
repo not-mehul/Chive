@@ -3,7 +3,7 @@
 **ar·chive** — snip the fluff, keep the good stuff.
 
 ![CI](https://github.com/not-mehul/Chive/actions/workflows/ci.yml/badge.svg)
-![version](https://img.shields.io/badge/version-1.5.0-84c95c)
+![version](https://img.shields.io/badge/version-1.6.0-84c95c)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 A local web app for archiving **YouTube, podcasts, music and almost any video
@@ -48,8 +48,10 @@ Everything routes through `http://127.0.0.1:8765`.
   take off the queue, **reordering**, **options per item**, **download hours**
   and a speed limit, another try after network errors, live per-item logs,
   reveal-in-folder, and optional **desktop notifications**.
-- **Design** — an editorial Dusk/Dawn theme, keyboard-accessible (press `/`
-  to search), respects reduced motion, a few easter eggs.
+- **Design** — clean, light or dark, and a little playful: each download is a
+  chive that grows on the queue bar and flowers when it is saved. Works from
+  the keyboard (press `/` to search), respects reduced motion, and has a few
+  easter eggs.
 
 ## Requirements
 
@@ -383,11 +385,12 @@ do that on a network you trust.
 ├── Dockerfile, compose.yaml
 ├── static/
 │   ├── index.html          # the page
-│   ├── style.css           # Dusk / Dawn themes
+│   ├── style.css           # the look, light and dark (named colours at the top)
 │   └── js/                 # ES modules (no build step)
 │       ├── app.js          #   state, rendering, bindings
 │       ├── queue-model.js  #   pure queue/event logic
 │       ├── format.js       #   pure formatting
+│       ├── garden.js       #   the chive patch on the queue bar
 │       ├── queue-drag.js   #   reordering the queue
 │       ├── queue-options.js#   options for queue items
 │       ├── library.js      #   the Library view
