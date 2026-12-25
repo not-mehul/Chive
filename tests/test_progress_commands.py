@@ -117,6 +117,12 @@ class MissingFfmpegTests(unittest.TestCase):
             self.assertIn(said, it.message)
             self.assertNotIn("missing", it.message)
 
+    def test_the_bot_check_points_to_the_cookie_setting(self):
+        for apostrophe in "’'":
+            it = make_item()
+            progress.apply_line(it, f"ERROR: [youtube] x: Sign in to confirm you{apostrophe}re not a bot. This helps")
+            self.assertEqual(it.message, progress.BOT_CHECK)
+
     def test_a_refused_download_says_what_to_do(self):
         it = make_item()
         progress.apply_line(it, "ERROR: unable to download video data: HTTP Error 403: Forbidden")

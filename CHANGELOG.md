@@ -10,7 +10,8 @@ All notable changes to Chive are documented here. This project adheres to
   really starts. It skips a broken one that comes first on the PATH, and
   ignores library settings (such as `LD_LIBRARY_PATH`) that keep it from
   starting. If none works, the main page and the item say why.
-- A download refused with HTTP 403 says what to do about it.
+- A download refused with HTTP 403, or with YouTube's “confirm you’re not a
+  bot”, says what to do about it.
 
 ## [1.3.1] — 2026-12-25
 

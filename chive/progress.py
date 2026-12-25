@@ -33,6 +33,9 @@ PROGRESS, POSTPROCESS, ARCHIVED, ON_DISK, FILE, OTHER = (
 
 AGE_RESTRICTED = "Age-restricted — add cookies under Settings → Access & throughput"
 
+BOT_CHECK = ("YouTube wants a signed-in browser — choose yours under Settings → Access & throughput → Cookies, "
+             "then Retry")
+
 FFMPEG_INCOMPLETE = "{} is missing — install the complete ffmpeg package, restart Chive, then Retry"
 FFMPEG_UNUSABLE = "ffmpeg can't be used — {}"
 FORBIDDEN = "The site refused the download (HTTP 403) — Retry; if it stays, press Update yt-dlp in Settings"
@@ -116,7 +119,7 @@ def looks_age_restricted(text: str) -> bool:
     t = text.lower()
     return any(s in t for s in (
         "sign in to confirm your age", "age-restricted",
-        "inappropriate for some users", "confirm you're not a bot",
+        "inappropriate for some users",
     ))
 
 
@@ -194,6 +197,8 @@ def apply_line(item: QueueItem, line: str) -> str:
         tool = _NO_FFMPEG_RE.search(msg)
         if tool:
             msg = _explain_ffmpeg(tool[1].lower())
+        elif "not a bot" in msg:            # "you’re": YouTube's apostrophe varies
+            msg = BOT_CHECK
         elif "HTTP Error 403" in msg:
             msg = FORBIDDEN
         item.message = (AGE_RESTRICTED if looks_age_restricted(msg) else msg)[:200]
