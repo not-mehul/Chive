@@ -37,7 +37,8 @@ def _prefix(item: QueueItem, out_template: str, runner: list[str] | None) -> lis
 def _target(item: QueueItem, s: Settings) -> list[str]:
     """The end of every command. `--` ends the options, so an address can
     never be read as one, whatever it contains."""
-    return s.cookie_args() + ["--", item.url]
+    limit = ["--limit-rate", f"{s.speed_limit:g}M"] if s.speed_limit else []
+    return s.cookie_args() + limit + ["--", item.url]
 
 
 def _tags_arg(tags: dict) -> list[str]:
@@ -65,7 +66,7 @@ def video_command(item: QueueItem, s: Settings, out_template: str, sponsorblock:
     # Embedding keeps captions in sync when segments are *removed* — yt-dlp's
     # ModifyChapters cuts embedded subtitle streams with the audio/video.
     # Sidecar .srt files are NOT re-timed, so embed is the default.
-    if s.subtitles and not audio_only:
+    if item.extra.get("subtitles", s.subtitles) and not audio_only:
         cmd += ["--sub-langs", s.subtitle_langs or "en", "--write-subs"]
         if s.subtitle_auto:
             cmd += ["--write-auto-subs"]

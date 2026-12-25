@@ -4,13 +4,14 @@ download lifecycle (driven by tests/fake_ytdlp.py instead of yt-dlp)."""
 import json
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
 import support
 from support import fake_command, make_manager, status_of, wait_for
 
-from chive import config
+from chive import config, schedule
 from chive import manager as manager_mod
 from chive.manager import QueueManager
 from chive.models import QueueItem
@@ -316,6 +317,173 @@ class BulkActionTests(unittest.TestCase):
         self.assertEqual(self.m.pause_all(), 5)
         self.assertIn(self.items[0].id, self.m._pausing)
         self.assertNotEqual(proc.wait(timeout=10), 0)
+
+
+class ItemOptionsTests(unittest.TestCase):
+    def setUp(self):
+        self.m = make_manager()
+
+    def test_options_are_for_the_chosen_items_only(self):
+        a, b = self.m.add(_videos("a", "b"), "1080p", ["sponsor"])
+        self.m._items[a.id].progress = 40.0
+        q = self.m.listen()
+        self.assertEqual(self.m.set_options([a.id], {"quality": "720p", "sponsorblock": ["intro"],
+                                                     "sponsorblock_mode": "mark", "subtitles": True}), 1)
+        cmd, other = (" ".join(self.m.build_command(self.m._items[i.id])) for i in (a, b))
+        self.assertIn("--sponsorblock-mark intro", cmd)
+        self.assertIn("--write-subs", cmd)
+        self.assertIn("--sponsorblock-remove sponsor", other)
+        self.assertNotIn("--write-subs", other)
+        self.assertEqual((a.quality, a.progress, b.quality), ("720p", 0.0, "1080p"))
+        self.assertEqual([e["type"] for e in _drain(q)], ["update"])
+        self.assertEqual(self.m.settings()["last_quality"], "1080p")
+        # Only what is given changes; None goes back to what Settings say.
+        self.m.update_settings({"subtitles": True})
+        self.m.set_options([a.id, b.id], {"subtitles": False})
+        self.assertNotIn("--write-subs", self.m.build_command(a))
+        self.m.set_options([a.id], {"subtitles": None})
+        self.assertIn("--write-subs", self.m.build_command(a))
+        self.assertEqual((a.quality, a.sponsorblock), ("720p", ["intro"]))
+
+    def test_options_apply_where_they_fit(self):
+        (video, busy) = self.m.add(_videos("a", "busy"), "1080p", [])
+        (album,) = self.m.add([{"video_id": "m", "url": "https://x/m"}], None, [], source="music")
+        (ep,) = self.m.add([{"video_id": "e", "url": "https://x/e.mp3", "collection": "S"}], None, [], source="podcast")
+        busy.status = "downloading"
+        ids = [video.id, album.id, ep.id, busy.id]
+        self.assertEqual(self.m.set_options(ids, {"quality": "4k", "sponsorblock": ["intro"]}), 1)
+        self.assertEqual(self.m.set_options(ids, {"quality": "m4a"}), 2)
+        self.assertEqual([i.quality for i in (video, album, ep, busy)], ["m4a", "m4a", config.PODCAST_QUALITY, "1080p"])
+        self.assertEqual((album.sponsorblock, ep.sponsorblock), ([], []))
+        for bad in ({"quality": "8k"}, {"sponsorblock": ["x"]}, {"sponsorblock": "intro"},
+                    {"sponsorblock_mode": "x"}, {"subtitles": "yes"}):
+            with self.assertRaises(ValueError):
+                self.m.set_options(ids, bad)
+
+    def _ids(self):
+        return "".join(i["video_id"] for i in self.m.snapshot())
+
+    def test_moving(self):
+        items = {i.video_id: i for i in self.m.add(_videos(*"abcde"), "1080p", [])}
+        items["a"].status = "completed"
+        ids = lambda s: [items[c].id for c in s]
+        q = self.m.listen()
+        for moving, where, want in (("d", {"up_next": True}, "adbce"), ("e", {"before": items["b"].id}, "adebc"),
+                                    ("d", {}, "aebcd"), ("bd", {"before": items["b"].id}, "aebdc"),
+                                    ("e", {"before": items["a"].id}, "eabdc")):
+            self.assertEqual(self.m.move(ids(moving), **where), len(moving))
+            self.assertEqual(self._ids(), want, moving)
+        self.assertEqual([e["type"] for e in _drain(q)], ["order"] * 5)
+        self.assertEqual(self.m.move(ids("a")), 0)                      # done: nowhere to go
+        self.assertEqual(self.m.move(ids("b"), before="gone"), 0)
+        fresh = QueueManager(state_file=self.m.state_file, item_log_dir=self.m.item_log_dir, start_dispatcher=False)
+        self.assertEqual([i["video_id"] for i in fresh.snapshot()], list("eabdc"))
+
+
+class ScheduleTests(unittest.TestCase):
+    @staticmethod
+    def _at(clock):
+        return time.mktime(time.strptime(f"2025-06-10 {clock}", "%Y-%m-%d %H:%M"))
+
+    def test_hours(self):
+        for start, end, now, opens in (("23:00", "07:00", "23:00", None), ("23:00", "07:00", "06:59", None),
+                                       ("23:00", "07:00", "07:00", "23:00"), ("09:00", "17:00", "12:00", None),
+                                       ("09:00", "17:00", "08:59", "09:00"), ("08:00", "08:00", "12:00", None)):
+            got = schedule.opens_at(start, end, self._at(now))
+            self.assertEqual(got, opens and self._at(opens), (start, end, now))
+        self.assertEqual(schedule.opens_at("09:00", "17:00", self._at("17:00")), self._at("09:00") + 86400)
+
+    def test_nothing_starts_outside_the_hours_unless_asked(self):
+        m = make_manager()
+        m.add(_videos("a"), "1080p", [])
+        with mock.patch.object(schedule, "opens_at", return_value=time.time() + 3600) as opens:
+            m.update_settings({"hours_limited": True})
+            q = m.listen()
+            m.start()
+            (told,) = _drain(q)
+            self.assertEqual((told["running"], told["opens_at"]), (True, opens.return_value))
+            self.assertIsNone(m._next_item())
+            m.start(now=True)
+            self.assertIsNone(m.state()["opens_at"])
+            self.assertIsNotNone(m._next_item())
+            m._dispatched.clear()
+            m.pause()                                                   # and Hold ends the exception
+            m.start()
+            self.assertIsNone(m._next_item())
+            opens.return_value = None                                   # the hours begin
+            _drain(q)
+            m._announce_hours()
+            self.assertEqual([e["opens_at"] for e in _drain(q)], [None])
+            self.assertIsNotNone(m._next_item())
+
+    def test_the_dispatcher_wakes_up_by_itself(self):
+        m = make_manager(start_dispatcher=True, hours_limited=True)
+        self.addCleanup(m.shutdown)
+        out = m.download_dir / "a.mp4"
+        m.build_command = lambda it: fake_command("ok", str(out))
+        begins = time.time() + 0.3
+        with mock.patch.object(schedule, "opens_at", side_effect=lambda *_: begins if time.time() < begins else None):
+            m.start()
+            (it,) = m.add(_videos("a"), "1080p", [])
+            wait_for(lambda: status_of(m, it.id) == "completed")
+        self.assertGreaterEqual(m.item(it.id)["started_at"], begins)
+
+
+class AutoRetryTests(unittest.TestCase):
+    NETWORK = "[youtube] v: Unable to download API page: <urlopen error [Errno -3] Temporary failure in name resolution>"
+
+    def _run(self, *errors, **settings):
+        """A manager whose downloads fail with each of `errors`, then work."""
+        m = make_manager(start_dispatcher=True, **settings)
+        self.addCleanup(m.shutdown)
+        left = list(errors)
+        m.build_command = lambda it: (fake_command("fail", left.pop(0)) if left
+                                      else fake_command("ok", str(m.download_dir / "a.mp4")))
+        (it,) = m.add(_videos("a"), "1080p", [])
+        return m, it.id
+
+    def test_network_errors_are_tried_again_with_longer_waits(self):
+        with mock.patch.object(schedule, "RETRY_DELAYS", (0.2, 0.4)):
+            m, iid = self._run(self.NETWORK, self.NETWORK)
+            q = m.listen()
+            m.start()
+            wait_for(lambda: status_of(m, iid) == "completed")
+        waits = [e["item"]["extra"]["retry"] for e in _drain(q) if e["type"] == "update" and e["item"]["status"] == "pending"]
+        self.assertEqual([w["count"] for w in waits], [1, 2])
+        self.assertNotIn("retry", m.item(iid)["extra"])
+        self.assertIn("trying again at", "\n".join(m.get_log(iid)))
+
+    def test_it_gives_up_in_the_end(self):
+        with mock.patch.object(schedule, "RETRY_DELAYS", (0.05,)):
+            m, iid = self._run(self.NETWORK, self.NETWORK)
+            m.start()
+            wait_for(lambda: status_of(m, iid) == "failed")
+        self.assertIn("name resolution", m.item(iid)["message"])
+
+    def test_other_errors_and_the_setting(self):
+        for error, on in (("[youtube] v: Private video", True), (self.NETWORK, False),
+                          ("unable to download video data: HTTP Error 403: Forbidden", True)):
+            m, iid = self._run(error, auto_retry=on)
+            m.start()
+            wait_for(lambda: status_of(m, iid) == "failed")             # noqa: B023
+
+    def test_waiting_items_let_others_pass_and_can_be_tried_at_once(self):
+        m = make_manager()
+        first, second = m.add(_videos("a", "b"), "1080p", [])
+        first.extra["retry"] = {"count": 3, "at": time.time() + 500}
+        m._running = True
+        self.assertIs(m._next_item(), second)
+        m._dispatched.clear()
+        self.assertGreater(m._nap(), 0)
+        self.assertTrue(m.retry(first.id))
+        self.assertNotIn("retry", first.extra)                          # …and it gets all its tries again
+        self.assertIs(m._next_item(), first)
+        self.assertFalse(m.retry(second.id))
+
+    def test_a_damaged_retry_time_is_ignored(self):
+        for bad in ("soon", {"at": "soon"}, {"at": None}, {}):
+            it = QueueItem.from_dict({"video_id": "a", "url": "https://x/a", "extra": {"retry": bad}}, "1080p")
+            self.assertEqual(it.retry_at(), 0)
 
 
 class ItemLogTests(unittest.TestCase):

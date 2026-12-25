@@ -250,6 +250,24 @@ class QueueEndpointTests(ApiTestCase):
         self.client.get("/api/events", buffered=False).close()          # never reads the stream
         self.assertEqual(len(self.m._listeners), before)
 
+    def test_move_options_and_start_now(self):
+        ids = [i.id for i in self.m.add([{"video_id": v} for v in "abc"], "1080p", [])]
+        r = self.post("/api/queue/move", {"id": ids[2], "next": True}).get_json()
+        self.assertEqual(r, {"moved": 1, "order": [ids[2], ids[0], ids[1]]})
+        r = self.post("/api/queue/move", {"ids": [ids[2]], "before": ids[1]}).get_json()
+        self.assertEqual(r["order"], [ids[0], ids[2], ids[1]])
+        self.assertEqual(self.post("/api/queue/move", {"id": ids[0], "before": 5}).status_code, 400)
+        self.assertEqual(self.post("/api/queue/move", {}).status_code, 400)
+        r = self.post("/api/queue/options", {"ids": ids[:2], "quality": "720p", "subtitles": True})
+        self.assertEqual(r.get_json(), {"changed": 2})
+        for bad in ({"quality": "8k"}, {"quality": ["1080p"]}, {"sponsorblock": [{}]}, {"sponsorblock_mode": []}):
+            self.assertEqual(self.post("/api/queue/options", {"id": ids[0], **bad}).status_code, 400, bad)
+        with mock.patch("chive.schedule.opens_at", return_value=2e9):
+            self.m.update_settings({"hours_limited": True})
+            self.assertEqual(self.post("/api/queue/start", {}).get_json(), {"running": True, "opens_at": 2e9})
+            self.assertEqual(self.client.get("/api/queue").get_json()["opens_at"], 2e9)
+            self.assertIsNone(self.post("/api/queue/start", {"now": True}).get_json()["opens_at"])
+
 
 class SettingsEndpointTests(ApiTestCase):
     def test_get_includes_catalogues(self):

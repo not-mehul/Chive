@@ -31,7 +31,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -53,6 +53,31 @@ jobs:
           pip install --no-deps .
           cd "$RUNNER_TEMP" && python -I -c "from chive.config import STATIC_DIR as s; print(s); assert 'site-packages' in str(s) and (s / 'js/app.js').is_file()"
         shell: bash
+
+  docker:
+    name: docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t chive .
+      - name: It starts, finds its tools, and can write to its folders
+        run: |
+          mkdir dl
+          docker run -d --init --name chive -p 127.0.0.1:8765:8765 --user "$(id -u):$(id -g)" \
+            -v chive-config:/config -v "$PWD/dl:/downloads" chive
+          for i in $(seq 30); do curl -fs localhost:8765/api/health > health.json && break; sleep 1; done
+          docker logs chive
+          cat health.json
+          python3 - <<'PY'
+          import json
+          h = json.load(open("health.json"))
+          assert h["ffmpeg"] and h["yt_dlp"] and h["js_runtime"] and not h["youtube_problem"], h
+          assert h["yt_dlp_source"] == "module" and h["download_dir"] == "/downloads", h
+          PY
+          docker exec chive sh -c 'touch /downloads/x /config/x && python -m pip install -q -U "yt-dlp[default]"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' localhost:8765/api/health)" = 403
+          docker stop -t 20 chive
+          test "$(docker inspect -f '{{.State.ExitCode}}' chive)" = 0
 
   javascript:
     name: javascript

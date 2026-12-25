@@ -1,17 +1,20 @@
 // The Library view: browse, search, filter, play and delete what's archived,
-// plus the local podcast feeds for archived shows.
+// file by file or by album, show and channel, plus the local podcast feeds.
 
 import { getJSON, post } from "./api.js";
 import { $, ICONS, el, svgEl, syncChildren, toast } from "./dom.js";
 import { fmtBytes, fmtDuration, plural } from "./format.js";
-import { closeModal, openModal } from "./modal.js";
+import { fileUrl, initPlayer, play, resumeIndex } from "./player.js";
 
 const PAGE = 60;
 const SOURCE_LABELS = { "": "All", youtube: "YouTube", podcast: "Podcasts", music: "Music", web: "Web", other: "Other" };
 const lib = { q: "", source: "", sort: "recent", items: [], total: 0, counts: {}, stale: true, token: 0,
-  show: PAGE };       // how many to list: grows with "Load more"
-
-const fileUrl = (rel) => `/api/library/file?path=${encodeURIComponent(rel)}`;
+  show: PAGE,         // how many to list: grows with "Load more"
+  grouped: false,     // by album, show and channel…
+  group: null,        // …and the one that is open
+  data: null };
+const VIEW_KEY = "chive-library-view";
+const WHOLE = 5000;   // an album or show is listed (and played) as a whole
 
 function isVisible() {
   return !$("#view-library").hidden;
@@ -22,16 +25,20 @@ function isVisible() {
 async function load(show = lib.show) {
   lib.show = show;
   const token = ++lib.token;
-  const params = new URLSearchParams({ q: lib.q, source: lib.source, sort: lib.sort, offset: 0, limit: show });
+  const groups = lib.grouped && !lib.group;
+  const params = new URLSearchParams(lib.group ? { folder: lib.group.folder, sort: "collection", limit: WHOLE }
+    : { q: lib.q, source: lib.source, sort: lib.sort, offset: 0, limit: show });
   let data;
   try {
-    data = await getJSON(`/api/library?${params}`);
+    data = await getJSON(`/api/library${groups ? "/groups" : ""}?${params}`);
   } catch (err) {
     if (token === lib.token) toast(`Could not load the library: ${err.message}`, "error");
     return;
   }
   if (token !== lib.token) return;           // a newer request superseded this one
-  lib.items = data.items;
+  if (lib.group && !data.items.length) { await openGroup(null); return; }      // the last file of it is gone
+  lib.data = data;
+  lib.items = data.items || [];
   lib.total = data.total;
   lib.counts = data.counts;
   lib.stale = false;
@@ -46,28 +53,83 @@ function setBadge(counts) {
 
 /** Cards by path: an unchanged item keeps its card, with its image and focus. */
 let cards = new Map();
+const cardId = (it) => (it.path === undefined ? `group:${it.folder}` : it.path);
 function cardFor(it) {
   const key = JSON.stringify(it);
-  const known = cards.get(it.path);
-  return known && known.key === key ? known : { key, node: card(it) };
+  const known = cards.get(cardId(it));
+  return known && known.key === key ? known : { key, node: it.path === undefined ? groupCard(it) : card(it) };
+}
+
+const setView = (grouped) => {
+  lib.grouped = grouped;
+  try { localStorage.setItem(VIEW_KEY, grouped ? "groups" : "files"); } catch (e) { /* private mode */ }
+  openGroup(null);
+};
+
+/** Open an album, show or channel, or (null) go back to all of them. */
+async function openGroup(group) {
+  const from = lib.group;
+  lib.group = group;
+  await load(PAGE);
+  if (group) $("#lib-back").focus({ preventScroll: true });
+  else if (from) {
+    const back = document.querySelector(`.lib-card[data-path="${CSS.escape(cardId(from))}"] .lib-art`);
+    if (back) back.focus();
+  }
+}
+
+function renderGroupHead() {
+  const g = lib.group;
+  $("#lib-group").hidden = !g;
+  $("#lib-toolbar").hidden = $("#lib-sources").hidden = !!g;
+  $("#lib-views").querySelectorAll("button").forEach((b) => {
+    const on = (b.dataset.view === "groups") === lib.grouped;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-checked", on ? "true" : "false");
+  });
+  if (!g) return;
+  $("#lib-group-name").textContent = g.name;
+  const seconds = lib.items.reduce((sum, it) => sum + (it.duration || 0), 0);
+  $("#lib-group-meta").textContent = [g.artist, plural(lib.items.length, "file"), seconds ? fmtDuration(seconds) : null]
+    .filter(Boolean).join(" · ");
+  $("#lib-group-play").textContent = lib.items.some((it) => it.played_at) ? "Continue" : "Play all";
+}
+
+const groupNoun = (g) => ({ music: ["track", "tracks"], podcast: ["episode", "episodes"] })[g.source]
+  || (g.kind === "video" ? ["video", "videos"] : ["file", "files"]);
+
+function groupCard(g) {
+  const open = () => openGroup(g);
+  return el("article", { class: `lib-card lib-group-card ${g.source === "music" || g.source === "podcast" ? "audio" : "video"}`,
+    "data-path": cardId(g) }, [
+    el("button", { type: "button", class: "lib-art", title: `Open ${g.name}`, "aria-label": `Open ${g.name}`, onclick: open }, [art(g)]),
+    el("div", { class: "lib-body" }, [
+      el("h3", { class: "lib-title", title: g.name }, g.name),
+      el("div", { class: "lib-meta" }, [g.artist, plural(g.count, ...groupNoun(g)), fmtBytes(g.size)].filter(Boolean).join(" · ")),
+      el("div", { class: "lib-foot" }, el("span", { class: `qchip lib-src src-${g.source}` }, SOURCE_LABELS[g.source] || g.source)),
+    ]),
+  ]);
 }
 
 function render(data) {
+  const groups = !!data.groups;
   $("#lib-total").textContent = String(lib.total);
-  $("#lib-meta").textContent = lib.total === 1 ? "file" : "files";
+  $("#lib-meta").textContent = groups ? "albums, shows & channels" : lib.total === 1 ? "file" : "files";
   $("#lib-size").textContent = data.total_size ? fmtBytes(data.total_size) : "";
   renderSources();
   setBadge(lib.counts);
-  cards = new Map(lib.items.map((it) => [it.path, cardFor(it)]));
+  renderGroupHead();
+  const shown = data.groups || lib.items;
+  cards = new Map(shown.map((it) => [cardId(it), cardFor(it)]));
   syncChildren($("#lib-grid"), Array.from(cards.values(), (c) => c.node));
   const empty = $("#lib-empty");
-  empty.hidden = lib.items.length > 0;
+  empty.hidden = shown.length > 0;
   empty.textContent = lib.q || lib.source
     ? "Nothing in your library matches."
     : "Your library is empty — finished downloads appear here.";
-  $("#lib-more").hidden = lib.items.length >= lib.total;
-  $("#lib-feeds").hidden = lib.source !== "podcast";
-  if (lib.source === "podcast") loadFeeds();
+  $("#lib-more").hidden = shown.length >= lib.total;
+  $("#lib-feeds").hidden = lib.source !== "podcast" || !!lib.group;
+  if (!$("#lib-feeds").hidden) loadFeeds();
 }
 
 function renderSources() {
@@ -95,20 +157,22 @@ function card(it) {
     it.track ? `#${it.track}` : null,
     it.artist && it.artist !== it.collection ? it.artist : null,
     it.collection,
-    it.duration ? fmtDuration(it.duration) : null,
+    it.duration ? (it.position ? `${fmtDuration(it.duration - it.position)} left` : fmtDuration(it.duration)) : null,
     fmtBytes(it.size),
   ].filter(Boolean).join(" · ");
   return el("article", { class: `lib-card ${it.kind}`, "data-path": it.path }, [
     el("button", { type: "button", class: "lib-art", title: `Play ${it.title}`, "aria-label": `Play ${it.title}`,
-      onclick: () => play(it) }, [art(it), el("span", { class: "lib-play" }, [svgEl(ICONS.play, 18)])]),
+      onclick: () => playFrom(it) }, [art(it), el("span", { class: "lib-play" }, [svgEl(ICONS.play, 18)]),
+      it.position && it.duration ? el("span", { class: "lib-progress" }, playedBar(it)) : null]),
     el("div", { class: "lib-body" }, [
       el("h3", { class: "lib-title", title: it.title }, it.title),
       el("div", { class: "lib-meta" }, meta),
       el("div", { class: "lib-foot" }, [
         el("span", { class: `qchip lib-src src-${it.source}` }, SOURCE_LABELS[it.source] || it.source),
+        it.played ? el("span", { class: "qchip lib-src" }, "Played") : null,
         el("span", { class: "spacer" }),
         el("button", { type: "button", class: "lib-action", title: "Play", "aria-label": `Play ${it.title}`,
-          onclick: () => play(it) }, svgEl(ICONS.play)),
+          onclick: () => playFrom(it) }, svgEl(ICONS.play)),
         el("a", { class: "lib-action", href: fileUrl(it.path), download: "", title: "Save a copy",
           "aria-label": `Save a copy of ${it.title}` }, svgEl(ICONS.save)),
         el("button", { type: "button", class: "lib-action danger", title: "Delete from disk",
@@ -118,23 +182,21 @@ function card(it) {
   ]);
 }
 
-function play(it) {
-  const body = $("#player-body");
-  const src = fileUrl(it.path);
-  const media = it.kind === "video"
-    ? el("video", { src, controls: true, autoplay: true, preload: "metadata", playsinline: true })
-    : el("audio", { src, controls: true, autoplay: true, preload: "metadata" });
-  const cover = it.cover ? el("img", { class: "player-cover", src: fileUrl(it.cover), alt: "" })
-    : (it.thumbnail && it.kind !== "video" ? el("img", { class: "player-cover", src: it.thumbnail, alt: "" }) : null);
-  media.addEventListener("error", () => {
-    body.appendChild(el("p", { class: "hint is-error" },
-      "This browser can't play that format. Use “Save a copy” to open it in another player."));
-  }, { once: true });
-  body.replaceChildren(...[cover, media, el("p", { class: "hint player-meta" },
-    [it.collection, it.artist].filter(Boolean).join(" · "))].filter(Boolean));
-  $("#player-title").textContent = it.title;
-  openModal($("#player-modal"), {
-    onClose: () => { media.pause(); media.removeAttribute("src"); media.load(); body.replaceChildren(); },
+function playedBar(it) {
+  const bar = el("span", {});
+  bar.style.width = `${Math.min(100, (100 * it.position) / it.duration)}%`;
+  return bar;
+}
+
+/** Play an item, and then what is listed after it. */
+function playFrom(it) {
+  const items = lib.items.slice();
+  play(items, items.indexOf(it), (last) => {
+    // The cards say how far you are. If you are back among them, go to that one.
+    const among = $("#lib-grid").contains(document.activeElement);
+    if (lib.data) render(lib.data);
+    const c = document.querySelector(`.lib-card[data-path="${CSS.escape(last.path)}"] .lib-art`);
+    if (c && among) c.focus({ preventScroll: true });
   });
 }
 
@@ -148,7 +210,8 @@ async function remove(it) {
     // Its card is gone: carry on from the one that took its place.
     const left = $("#lib-grid").children;
     const next = left[Math.min(ix, left.length - 1)];
-    (next ? next.querySelector(".lib-action.danger") : $("#lib-search")).focus({ preventScroll: true });
+    const button = next && (next.querySelector(".lib-action.danger") || next.querySelector(".lib-art"));
+    (button || $("#lib-search")).focus({ preventScroll: true });
   } catch (err) {
     toast(err.message, "error");
   }
@@ -197,7 +260,8 @@ export function showLibrary() {
   if (lib.stale) load();
 }
 
-export function focusLibrarySearch() {
+export async function focusLibrarySearch() {
+  if (lib.group) await openGroup(null);
   $("#lib-search").focus();
 }
 
@@ -210,6 +274,13 @@ export function initLibrary() {
   });
   $("#lib-sort").addEventListener("change", (e) => { lib.sort = e.target.value; load(PAGE); });
   $("#lib-more").addEventListener("click", () => load(lib.items.length + PAGE));
-  $("#player-close").addEventListener("click", () => closeModal($("#player-modal")));
+  initPlayer();
+  try { lib.grouped = localStorage.getItem(VIEW_KEY) === "groups"; } catch (e) { /* private mode */ }
+  $("#lib-views").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (b) setView(b.dataset.view === "groups");
+  });
+  $("#lib-back").addEventListener("click", () => openGroup(null));
+  $("#lib-group-play").addEventListener("click", () => { if (lib.items.length) playFrom(lib.items[resumeIndex(lib.items)]); });
   refreshCount();
 }

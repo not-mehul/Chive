@@ -28,8 +28,8 @@ PROGRESS_TEMPLATE = (
 )
 
 # What apply_line() reports about a line.
-PROGRESS, POSTPROCESS, ARCHIVED, ON_DISK, FILE, OTHER = (
-    "progress", "postprocess", "archived", "on_disk", "file", "other")
+PROGRESS, POSTPROCESS, ARCHIVED, ON_DISK, FILE, ERROR, NETWORK, OTHER = (
+    "progress", "postprocess", "archived", "on_disk", "file", "error", "network", "other")
 
 AGE_RESTRICTED = "Age-restricted — add cookies under Settings → Sign-in"
 
@@ -43,6 +43,12 @@ FORBIDDEN = "The site refused the download (HTTP 403) — Retry; if it stays, pr
 _FILEPATH_RE = re.compile(r"^filepath:(.+)$")
 _ERROR_RE = re.compile(r"^ERROR:\s*(.+)$", re.IGNORECASE)
 _NO_FFMPEG_RE = re.compile(r"\b(ffmpeg|ffprobe) (?:not found|is not installed)", re.IGNORECASE)
+# Errors that may well be gone in a while, without anyone doing anything.
+_NETWORK_RE = re.compile(
+    r"timed out|timeout|connection (?:reset|refused|aborted|broken)|forcibly closed|remote end closed"
+    r"|network is (?:unreachable|down)|no route to host|unable to connect|getaddrinfo|failed to resolve"
+    r"|name resolution|name or service not known|nodename nor servname|incompleteread"
+    r"|bytes read, \d+ more expected|eof occurred|unexpected_eof|HTTP Error (?:429|5\d\d)", re.IGNORECASE)
 _DESTINATION_RE = re.compile(r"^\[download\]\s+Destination:\s*(.+)$")
 
 _AUDIO_EXTS = {".m4a", ".mp3", ".opus", ".aac", ".wav", ".flac", ".ogg"}
@@ -193,7 +199,7 @@ def apply_line(item: QueueItem, line: str) -> str:
             return OTHER
     err = _ERROR_RE.match(line)
     if err:
-        msg = err.group(1)
+        msg, kind = err.group(1), ERROR
         tool = _NO_FFMPEG_RE.search(msg)
         if tool:
             msg = _explain_ffmpeg(tool[1].lower())
@@ -201,8 +207,10 @@ def apply_line(item: QueueItem, line: str) -> str:
             msg = BOT_CHECK
         elif "HTTP Error 403" in msg:
             msg = FORBIDDEN
+        elif _NETWORK_RE.search(msg):
+            kind = NETWORK
         item.message = (AGE_RESTRICTED if looks_age_restricted(msg) else msg)[:200]
-        return OTHER
+        return kind
     if looks_age_restricted(line):
         item.message = AGE_RESTRICTED
     return OTHER

@@ -41,6 +41,9 @@ export const ICONS = {
   search: `<circle cx="11" cy="11" r="7"/><path d="m20 20-3-3"/>`,
   note: `<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>`,
   save: `<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>`,
+  sliders: `<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>`,
+  next: `<path d="M12 20V8M6 13l6-6 6 6M5 3h14"/>`,
+  grip: `<path d="M9 6h0M15 6h0M9 12h0M15 12h0M9 18h0M15 18h0"/>`,
   trash: `<path d="M3 6h18M8 6V4h8v2m2 0v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V6"/>`,
 };
 

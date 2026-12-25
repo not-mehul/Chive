@@ -181,6 +181,7 @@ COOKIE_BROWSERS = (
 # Whole-channel browsing. "newest" is the native flat-playlist order.
 SORT_ORDERS = ("newest", "oldest", "longest", "shortest", "most_viewed", "least_viewed")
 SCRAPE_PAGE_SIZE = 50
+FOLLOW_WINDOW = 50          # newest videos looked at when checking a followed channel
 SCRAPE_ALL_CAP = 2000       # entries pulled when filtering/sorting a whole channel
 SCRAPE_TIMEOUT = 180        # seconds
 

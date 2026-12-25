@@ -160,7 +160,7 @@ const tests = {
     await page.keyboard.press("Enter");
     await emit({ type: "queued", items: ["a", "b", "c"].map((id) => queued(id, "pending")) });
     assert.equal(await focused(), "b:button");
-    await page.locator('.qitem[data-id="q-b"] button').first().focus();      // Pause
+    await page.locator('.qitem[data-id="q-b"] button[data-action="pause"]').focus();
     await emit({ type: "update", item: queued("b", "paused") });
     assert.equal(await focused(), "q-b:resume");
     await emit({ type: "queued", items: [queued("d", "pending")] });
@@ -433,6 +433,182 @@ const tests = {
     await page.click('#length-presets button[aria-pressed="true"]');
     await until(() => requests.length === 3, "the lookup without it");
     assert.equal(requests[2].duration_min, undefined);
+  },
+
+  async "a channel can be followed with the choices beside it, and checked"({ page, on, fetchSource, requests, text }) {
+    const url = "https://site/chan";
+    let follows = [];
+    await on("/api/scrape", () => listing([video("a")], { resolved_url: url }));
+    await on("/api/youtube/follow", (b) => { follows = [{ url: b.url, name: "The Channel", quality: b.quality, shorts: b.shorts }]; return { follows }; });
+    await on("/api/youtube/unfollow", () => ({ follows: [] }));
+    await on("/api/youtube/sync", () => ({ added: 2, errors: { "Other": "gone" } }));
+    assert.ok(await page.locator("#sync-all").isHidden(), "nothing to check yet");
+    await fetchSource("@chan");
+    await page.selectOption("#quick-quality", "720p");
+    await page.click('#follow-btn:has-text("Follow")');
+    await page.waitForSelector('.follow-chip:has-text("The Channel")');
+    assert.deepEqual(requests.at(-1), { path: "/api/youtube/follow", url, shorts: false, quality: "720p" });
+    assert.equal((await text("#follow-btn")).toLowerCase(), "following ✓");
+    await page.click("#sync-all");
+    await page.waitForSelector('.toast:has-text("Queued 2 new videos")');
+    await page.waitForSelector('.toast.error:has-text("Other")');
+    await page.click('#mode-seg button[data-mode="music"]');
+    assert.ok(await page.locator("#follow-strip").isHidden());
+    await page.click('#mode-seg button[data-mode="youtube"]');
+    await page.click(".follow-open");
+    await page.waitForSelector(".video-card");
+    await page.click("#follow-btn");
+    await page.waitForSelector(".follow-chip", { state: "detached" });
+  },
+
+  async "queue rows can be dragged, moved with the keyboard, and put next"({ page, on, emit, requests, focused, text }) {
+    let order = ["q-a", "q-b", "q-c", "q-d"];
+    await on("/api/queue/move", ({ ids, before, next }) => {
+      const rest = order.filter((i) => !ids.includes(i));
+      const at = next ? 0 : before === null ? rest.length : rest.indexOf(before);
+      order = [...rest.slice(0, at), ...order.filter((i) => ids.includes(i)), ...rest.slice(at)];
+      return { moved: ids.length, order };
+    });
+    await emit({ type: "snapshot", running: false, items: ["a", "b", "c", "d"].map((i) => queued(i, "pending")) });
+    const shown = () => page.locator("#queue-list .qitem").evaluateAll((rows) => rows.map((r) => r.dataset.id.slice(2)).join(""));
+    const grip = (id) => page.locator(`.qitem[data-id="q-${id}"] [data-action="move"]`);
+    await grip("a").scrollIntoViewIfNeeded();
+    const from = await grip("a").boundingBox();
+    const to = await page.locator('.qitem[data-id="q-c"]').boundingBox();
+    await page.mouse.move(from.x + 5, from.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 5, to.y + to.height - 8, { steps: 6 });
+    assert.equal(await page.locator(".drop-before").getAttribute("data-id"), "q-d");
+    await page.mouse.up();
+    await until(async () => (await shown()) === "bcad", "the dragged row to land");
+    assert.equal(await page.locator(".dragging, .drop-before, .drop-after").count(), 0);
+    assert.deepEqual(requests.at(-1), { path: "/api/queue/move", ids: ["q-a"], before: "q-d" });
+
+    await grip("d").focus();
+    await page.keyboard.press("ArrowUp");       // twice, faster than the answers
+    await page.keyboard.press("ArrowUp");
+    await until(async () => (await shown()) === "bdca", "the row to go up two places");
+    assert.equal(await focused(), "q-d:move");
+    assert.equal(await text("#q-said"), "Now 2 of 4 waiting.");
+    await page.click('.qitem[data-id="q-a"] [data-action="next"]');
+    await until(async () => (await shown()) === "abdc", "the row to go first");
+    // A click on the handle is not a move, and Escape gives up a drag.
+    const before = requests.length;
+    await grip("b").click();
+    await page.mouse.down();
+    await page.mouse.move(from.x + 5, 100, { steps: 3 });
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    assert.equal(requests.length, before);
+  },
+
+  async "one item, or several, can be given their own options"({ page, on, emit, requests, focused }) {
+    await on("/api/queue/options", ({ ids }) => ({ changed: ids.length }));
+    const a = queued("a", "pending", { sponsorblock: ["sponsor"], sponsorblock_mode: "remove" });
+    const b = queued("b", "failed", { quality: "4k", sponsorblock: [] });
+    await emit({ type: "snapshot", running: false, items: [a, b, queued("c", "completed"), queued("p", "pending", { source: "podcast" })] });
+    assert.equal(await page.locator('[data-action="options"]').count(), 2, "not when done, nor for podcasts");
+    await page.click('.qitem[data-id="q-a"] [data-action="options"]');
+    assert.equal(await page.inputValue("#opt-quality"), "1080p");
+    assert.ok(await page.locator("#opt-sb-sponsor").isChecked());
+    await page.selectOption("#opt-quality", "720p");
+    await page.selectOption("#opt-subs", "on");
+    await page.selectOption("#opt-sb", "off");
+    assert.ok(await page.locator("#opt-sb-list").isHidden());
+    await page.click('#options-form [type="submit"]');
+    await page.waitForSelector("#options-modal", { state: "hidden" });
+    assert.deepEqual(requests.at(-1), { path: "/api/queue/options", ids: ["q-a"], quality: "720p", subtitles: true, sponsorblock: [] });
+    await emit({ type: "update", item: { ...a, quality: "720p", sponsorblock: [], extra: { subtitles: true } } });
+    assert.match(await page.locator('.qitem[data-id="q-a"]').innerText(), /720p[\s\S]*Subtitles/i);
+    assert.equal(await focused(), "q-a:options", "back where you were, though the row was rebuilt");
+
+    // Several that differ: what you don't touch stays as it is.
+    await page.click('label[for="q-all"]');
+    await page.click("#q-options-picked");
+    assert.equal(await page.inputValue("#opt-quality"), "");
+    await page.selectOption("#opt-subs", "off");
+    await page.click('#options-form [type="submit"]');
+    await page.waitForSelector("#options-modal", { state: "hidden" });
+    assert.deepEqual(requests.at(-1), { path: "/api/queue/options", ids: ["q-a", "q-b"], subtitles: false, sponsorblock: [] });
+  },
+
+  async "waiting for the download hours is said, and can be skipped"({ page, on, emit, requests, text }) {
+    await on("/api/queue/start", () => ({ running: true }));
+    await on("/api/settings", () => ({}));
+    const opens = Date.now() / 1000 + 3600;
+    await emit({ type: "snapshot", running: true, opens_at: opens, items: [queued("a", "pending")] });
+    assert.match(await text("#qb-head"), /^Waiting until/);
+    assert.match(await text("#q-note"), /^Downloads start at/);
+    await page.click('#qb-go:has-text("Download now")');
+    assert.deepEqual(requests.at(-1), { path: "/api/queue/start", now: true });
+    await emit({ type: "state", running: true, opens_at: null });
+    assert.equal(await text("#qb-head"), "Starting…");
+    assert.ok(await page.locator("#q-note").isHidden());
+    // Tried again later: said on the row, with a way to do it now.
+    await emit({ type: "update", item: queued("a", "pending", { message: "No connection", extra: { retry: { count: 1, at: opens } } }) });
+    assert.match(await text('.qitem[data-id="q-a"] .status-verb'), /^Trying again at .* No connection/);
+    await page.locator('.qitem[data-id="q-a"] [data-action="retry"][title="Try now"]').waitFor();
+
+    await page.click("#settings-btn");
+    await page.fill("#hours-from", "22:30");
+    await page.click('label[for="hours-limited"]');
+    await until(() => requests.some((r) => r.hours_limited), "the hours to be saved");
+    assert.deepEqual(requests.at(-1), { path: "/api/settings", hours_limited: true, hours_from: "22:30", hours_to: "07:00" });
+  },
+
+  async "an album is played through, going on where you stopped"({ page, on, requests, focused, text }) {
+    // Half a second of silence, long enough to play and to end.
+    const wav = Buffer.alloc(44 + 4000);
+    wav.write("RIFF", 0); wav.writeUInt32LE(4036, 4); wav.write("WAVEfmt ", 8);
+    for (const [at, n] of [[16, 16], [24, 8000], [28, 8000], [40, 4000]]) wav.writeUInt32LE(n, at);
+    for (const [at, n] of [[20, 1], [22, 1], [32, 1], [34, 8]]) wav.writeUInt16LE(n, at);
+    wav.write("data", 36); wav.fill(128, 44);
+    await page.route((u) => u.pathname === "/api/library/file", (r) => {
+      const from = Number((/bytes=(\d+)/.exec(r.request().headers().range) || [0, 0])[1]);      // needed to seek
+      return r.fulfill({ status: 206, contentType: "audio/wav", body: wav.subarray(from),
+        headers: { "Accept-Ranges": "bytes", "Content-Range": `bytes ${from}-${wav.length - 1}/${wav.length}` } });
+    });
+    const track = (n, x = {}) => ({ path: `Music/B/A/${n}.mp3`, title: `Track ${n}`, track: n, size: 1, duration: 100, kind: "audio",
+      source: "music", collection: "A", artist: "B", position: 0, played: false, played_at: null, ...x });
+    const tracks = [track(1, { played: true, played_at: 5 }), track(2), track(3, { position: 0.3 })];
+    const counts = { music: 3 };
+    await on("/api/library", (_, u) => (u.searchParams.has("folder") ? { items: tracks, total: 3, counts, total_size: 3 }
+      : { items: [], total: 0, counts, total_size: 3 }));
+    await on("/api/library/groups", () => ({ groups: [{ folder: "Music/B/A", name: "The A", artist: "B", source: "music", kind: "audio",
+      count: 3, size: 3 }], total: 1, counts, total_size: 3 }));
+    await on("/api/library/position", ({ path }) => ({ position: path.endsWith("3.mp3") ? 40 : 0, played: !path.endsWith("3.mp3"), played_at: 9 }));
+    await page.click("#tab-library");
+    await page.click('#lib-views [data-view="groups"]');
+    await page.click('.lib-group-card:has-text("3 tracks") .lib-art');
+    await page.waitForSelector(".lib-card:not(.lib-group-card)");
+    assert.equal(await text("#lib-group-meta"), "B · 3 files · 5:00");
+    assert.ok(await page.locator("#lib-toolbar").isHidden());
+    await page.click('#lib-group-play:has-text("Continue")');
+    // Track 1 was played before: this starts at 2, then goes on to 3 by itself.
+    await page.waitForFunction(() => document.querySelector("#player-title").textContent === "Track 3");
+    const told = requests.filter((r) => r.path.includes("/2.mp3") || r.path === "/api/library/position");
+    assert.ok(told.length, "the end of track 2 was reported");
+    assert.equal(await text("#player-place"), "3 of 3");
+    await page.waitForSelector('#player-body .link-btn:has-text("Start over")');
+    assert.ok(await page.evaluate(() => document.querySelector("#player-body audio").currentTime) >= 0.29, "it went on at 0.3 s");
+    assert.ok(await page.locator("#player-next").isDisabled());
+    await page.click("#player-prev");
+    assert.equal(await text("#player-title"), "Track 2");
+    await page.locator('label[for="player-on"]').click();
+    await page.waitForFunction(() => document.querySelector("#player-body audio").ended);
+    await sleep(100);
+    assert.equal(await text("#player-title"), "Track 2", "it stays when told not to play on");
+    await page.click("#player-next");
+    await page.waitForFunction(() => document.querySelector("#player-body audio").currentTime > 0);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector('.lib-card[data-path="Music/B/A/3.mp3"]:has-text("1:00 left")');
+    assert.equal(await page.locator("#player-body audio").count(), 0);
+    await page.click("#lib-back");
+    await page.waitForSelector(".lib-group-card");
+    await until(async () => (await focused()).startsWith("group:Music/B/A"), "the focus to return to the album");
+    await page.reload();
+    await page.click("#tab-library");
+    await page.waitForSelector(".lib-group-card");          // the view is remembered
   },
 };
 

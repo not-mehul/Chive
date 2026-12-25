@@ -13,6 +13,8 @@ from pathlib import Path
 
 import support
 
+from chive import __version__, ytdlp
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -88,6 +90,25 @@ class StartTests(unittest.TestCase):
         self.assertIn("CHIVE_PORT", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
         self.assertFalse((d / "state").exists())      # it could belong to the Chive that is running
+
+    def test_options(self):
+        run = lambda *args, **env: subprocess.run(
+            [sys.executable, "server.py", *args], cwd=ROOT, capture_output=True, text=True, timeout=60,
+            env={**os.environ, "CHIVE_STATE_DIR": str(support.tmpdir()), **env})
+        self.assertIn(__version__, run("--version").stdout)
+        self.assertIn("must be a number", run("--port", "x").stderr)
+        self.assertIn("--port", run("--help").stdout)
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen()
+            port = str(busy.getsockname()[1])
+            self.assertIn(port, run("--port", port, CHIVE_PORT="1").stderr)       # it wins over the variable
+
+    def test_an_installed_copy_can_update_yt_dlp(self):
+        """pipx and uv make environments without pip."""
+        text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('\n    "pip",\n', text.split("dependencies = [")[1].split("\n]")[0] + "\n")
+        self.assertIn("pipx reinstall", ytdlp.explain_update_failure("/x/python: No module named pip"))
 
     def test_every_static_folder_is_packaged(self):
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")

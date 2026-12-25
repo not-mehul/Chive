@@ -119,13 +119,13 @@
         </button>
       </form>
       <div class="channel-results" id="channel-results" hidden></div>
-      <div class="follow-strip podcast-only" id="follow-strip">
+      <div class="follow-strip" id="follow-strip">
         <div class="follow-head">
           <span class="label">Following</span>
           <span class="follow-actions">
-            <button type="button" class="btn btn-ghost btn-mini" id="sync-all" title="Queue new episodes of every followed show">Check for new</button>
-            <label class="btn btn-ghost btn-mini file-btn" title="Follow every show in an OPML file">Import OPML<input type="file" id="opml-file" accept=".opml,.xml,text/xml,text/x-opml" hidden /></label>
-            <a class="btn btn-ghost btn-mini" id="opml-export" href="/api/podcast/opml" download="chive-podcasts.opml">Export OPML</a>
+            <button type="button" class="btn btn-ghost btn-mini" id="sync-all" title="Queue what is new in everything you follow here">Check for new</button>
+            <label class="btn btn-ghost btn-mini file-btn podcast-only" title="Follow every show in an OPML file">Import OPML<input type="file" id="opml-file" accept=".opml,.xml,text/xml,text/x-opml" hidden /></label>
+            <a class="btn btn-ghost btn-mini podcast-only" id="opml-export" href="/api/podcast/opml" download="chive-podcasts.opml">Export OPML</a>
           </span>
         </div>
         <div class="follow-list" id="follow-list"></div>
@@ -154,8 +154,8 @@
         <button class="btn btn-ghost btn-icon" id="next-page" data-page="next" type="button" title="Next page" aria-label="Next page"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
         <span class="pager-count"><span class="mono" id="meta-count" data-page="count">0</span> here · <span class="mono" id="meta-queued" data-page="queued">0</span> queued</span>
         <span class="spacer"></span>
-        <button class="btn btn-ghost btn-compact podcast-only" id="follow-btn" type="button" aria-pressed="false"
-          title="Follow: queue new episodes automatically when you check for new ones">Follow</button>
+        <button class="btn btn-ghost btn-compact" id="follow-btn" type="button" aria-pressed="false"
+          title="Follow: whatever is new from now on is queued when Chive checks">Follow</button>
         <button class="btn btn-ghost btn-compact" id="select-page" data-page="all" type="button" title="Queue every video on this page">Queue all</button>
         <button class="btn btn-ghost btn-compact" id="clear-selection" data-page="none" type="button" title="Unqueue this page">Unqueue all</button>
       </div>
@@ -279,6 +279,8 @@
           <span class="box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg></span>
           <span id="q-picked">Select all</span>
         </label>
+        <button type="button" class="btn btn-ghost btn-mini" id="q-next-picked" title="Move them ahead of everything else that waits" hidden>Download next</button>
+        <button type="button" class="btn btn-ghost btn-mini" id="q-options-picked" title="Quality, subtitles and SponsorBlock for the selected items" hidden>Options</button>
         <button type="button" class="btn btn-ghost btn-mini" id="q-remove-picked" hidden>Remove selected</button>
         <span class="spacer"></span>
         <button type="button" class="btn btn-ghost btn-mini" id="q-retry-failed">Retry failed</button>
@@ -286,6 +288,7 @@
         <button type="button" class="btn btn-ghost btn-mini" id="q-resume-all">Resume all</button>
         <button type="button" class="btn btn-ghost btn-mini" id="q-clear" title="Take completed, failed and cancelled items off the list. The files stay.">Clear finished</button>
       </div>
+      <p class="sr-only" id="q-said" role="status"></p>
       <div class="queue-list" id="queue-list">
         <p class="muted queue-empty" id="queue-empty">
           Nothing queued. Click a thumbnail above to queue it.
@@ -302,7 +305,19 @@
           <h2 id="lib-title" class="section-title"><span id="lib-total">0</span> <span class="muted-inline" id="lib-meta">files</span></h2>
           <span class="lib-size mono" id="lib-size"></span>
         </div>
-        <div class="lib-toolbar">
+        <div class="lib-group" id="lib-group" hidden>
+          <button type="button" class="btn btn-ghost btn-compact" id="lib-back">← All</button>
+          <div class="lib-group-text">
+            <h3 class="lib-group-name" id="lib-group-name"></h3>
+            <p class="lib-meta" id="lib-group-meta"></p>
+          </div>
+          <button type="button" class="btn btn-primary btn-compact" id="lib-group-play">Play all</button>
+        </div>
+        <div class="lib-toolbar" id="lib-toolbar">
+          <div class="seg lib-views" id="lib-views" role="radiogroup" aria-label="Show the library by">
+            <button type="button" role="radio" data-view="files" aria-checked="true" class="active">Files</button>
+            <button type="button" role="radio" data-view="groups" aria-checked="false">Albums &amp; shows</button>
+          </div>
           <div class="filter-search">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3-3"></path></svg>
             <input id="lib-search" type="search" spellcheck="false" placeholder="Search your library — titles, shows, albums, artists…" aria-label="Search library" />
@@ -338,7 +353,7 @@
       </p>
       <p class="footer-meta">
         <span class="brand-mini">Chive</span>
-        <span class="mono" id="app-version">v1.4.0</span>
+        <span class="mono" id="app-version">v1.5.0</span>
         · ar·chive everything, snip the fluff.
       </p>
     </footer>
@@ -371,7 +386,7 @@
           <button type="button" role="tab" id="set-tab-downloads" data-section="downloads" aria-controls="set-downloads" aria-selected="true" class="active">Downloads</button>
           <button type="button" role="tab" id="set-tab-sponsorblock" data-section="sponsorblock" aria-controls="set-sponsorblock" aria-selected="false" tabindex="-1">SponsorBlock</button>
           <button type="button" role="tab" id="set-tab-files" data-section="files" aria-controls="set-files" aria-selected="false" tabindex="-1">Tags &amp; captions</button>
-          <button type="button" role="tab" id="set-tab-audio" data-section="audio" aria-controls="set-audio" aria-selected="false" tabindex="-1">Music &amp; podcasts</button>
+          <button type="button" role="tab" id="set-tab-audio" data-section="audio" aria-controls="set-audio" aria-selected="false" tabindex="-1">Music &amp; following</button>
           <button type="button" role="tab" id="set-tab-signin" data-section="signin" aria-controls="set-signin" aria-selected="false" tabindex="-1">Sign-in</button>
           <button type="button" role="tab" id="set-tab-alerts" data-section="alerts" aria-controls="set-alerts" aria-selected="false" tabindex="-1">Notifications</button>
           <button type="button" role="tab" id="set-tab-engine" data-section="engine" aria-controls="set-engine" aria-selected="false" tabindex="-1">Engine &amp; storage</button>
@@ -413,6 +428,35 @@
                 <em>Archive.</em> Skips IDs already recorded in
                 <span class="mono">archive.txt</span> at the destination root —
                 safe to re-run against the same channel.
+              </p>
+            </div>
+            <div class="panel">
+              <p class="label">When &amp; how fast</p>
+              <label class="check" for="hours-limited">
+                <input type="checkbox" id="hours-limited" />
+                <span class="box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg></span>
+                Only start downloads at these hours
+              </label>
+              <div class="field-row hours-row">
+                <span class="field-label">From</span>
+                <input id="hours-from" type="time" aria-label="Download from" />
+                <span class="field-label">to</span>
+                <input id="hours-to" type="time" aria-label="Download until" />
+              </div>
+              <div class="field-row">
+                <label for="speed-limit" class="field-label">Speed limit for each download, in MB/s</label>
+                <input id="speed-limit" type="number" min="0" max="10000" step="0.1" placeholder="none" />
+              </div>
+              <label class="check" for="auto-retry">
+                <input type="checkbox" id="auto-retry" />
+                <span class="box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg></span>
+                Try again after a network error
+              </label>
+              <p class="hint">
+                <em>Hours.</em> The queue still has to be started, and Chive left
+                running; a download under way when the hours end is finished.
+                <em>Trying again.</em> After 1, 5, 20 and 60 minutes. Then the
+                download counts as failed.
               </p>
             </div>
           </div>
@@ -504,14 +548,14 @@
               </p>
             </div>
             <div class="panel">
-              <p class="label">Podcasts · auto-check</p>
+              <p class="label">Following · auto-check</p>
               <div class="field-row">
-                <label for="sync-hours" class="field-label">Check followed shows</label>
+                <label for="sync-hours" class="field-label">Check for new</label>
                 <select id="sync-hours"></select>
               </div>
               <p class="hint">
-                <em>Following.</em> Chive looks for new episodes of the shows you
-                follow and queues them.
+                <em>Following.</em> Chive looks for what is new in the podcasts and
+                YouTube channels you follow, queues it and starts the queue.
               </p>
             </div>
           </div>
@@ -567,6 +611,29 @@
     </div>
   </div>
 
+  <!-- ===== Options for queue items ===== -->
+  <div class="modal-overlay" id="options-modal" hidden>
+    <div class="modal options-modal" role="dialog" aria-modal="true" aria-labelledby="options-title" tabindex="-1">
+      <div class="modal-head">
+        <h3 id="options-title">Options</h3>
+        <button type="button" class="modal-close" id="options-close" aria-label="Close options">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <form class="modal-body" id="options-form">
+        <div class="field-row"><label for="opt-quality" class="field-label">Quality</label><select id="opt-quality"></select></div>
+        <div class="field-row" id="opt-subs-row"><label for="opt-subs" class="field-label">Subtitles</label><select id="opt-subs"></select></div>
+        <div class="field-row" id="opt-sb-row"><label for="opt-sb" class="field-label">SponsorBlock</label><select id="opt-sb"></select></div>
+        <div class="check-grid" id="opt-sb-list" role="group" aria-label="SponsorBlock segments"></div>
+        <p class="hint">Only for what you chose here. What you queue next keeps the choices in Settings.</p>
+        <div class="options-actions">
+          <button type="button" class="btn btn-ghost" id="options-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- ===== Log modal ===== -->
   <div class="modal-overlay" id="log-modal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="log-modal-title" tabindex="-1">
@@ -594,6 +661,17 @@
         </button>
       </div>
       <div class="player-body" id="player-body"></div>
+      <div class="player-nav" id="player-nav">
+        <button type="button" class="btn btn-ghost btn-mini" id="player-prev">Previous</button>
+        <span class="mono" id="player-place"></span>
+        <button type="button" class="btn btn-ghost btn-mini" id="player-next">Next</button>
+        <span class="spacer"></span>
+        <label class="check" for="player-on">
+          <input type="checkbox" id="player-on" checked />
+          <span class="box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg></span>
+          Play the next one by itself
+        </label>
+      </div>
     </div>
   </div>
 

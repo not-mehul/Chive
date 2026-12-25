@@ -22,8 +22,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import IO, Any
 
-from . import catalog, commands, config, library, music, podcasts, progress, ytdlp
+from . import catalog, commands, config, library, music, podcasts, progress, schedule, ytdlp
 from .models import FINISHED_STATUSES, SOURCES, QueueItem
+from .playback import Playback
 from .settings import Settings
 from .util import (
     atomic_write_json,
@@ -41,6 +42,8 @@ _LISTENER_BUFFER = 512
 _DISK_SCAN_TTL = 30
 _SAFE_ID_RE = re.compile(r"[\w-]{1,80}")
 _UNDO_STEPS = 20
+_WAITING = ("pending", "paused")
+_NAP = 30.0        # seconds; the clock may jump, so never sleep all the way to a set time
 
 
 @dataclass
@@ -60,6 +63,7 @@ class QueueManager:
         self.item_log_dir = item_log_dir
         # The library index lives next to the state file.
         self.library = catalog.LibraryIndex(library_file or state_file.with_name("library.json"))
+        self.playback = Playback(state_file.with_name("playback.json"))
         self.seen_episodes = library.SeenEpisodes(state_file.with_name("podcasts-seen.json"))
         self.state_warning: str | None = None
         self._lock = threading.Lock()
@@ -71,6 +75,8 @@ class QueueManager:
         self._settings = Settings()
         self._running = False
         self._held = False          # stopped on purpose, as opposed to never started
+        self._hours_off_until = 0.0     # "Download now" passes over the chosen hours once
+        self._told_opens_at: float | None = None
         self._shutting_down = False
         self._active_procs: dict[str, subprocess.Popen] = {}
         self._dispatched: set[str] = set()
@@ -90,7 +96,7 @@ class QueueManager:
 
     def _load(self) -> None:
         data, problem = load_json_safely(self.state_file)
-        problems = (problem, self.library.warning, self.seen_episodes.warning)
+        problems = (problem, self.library.warning, self.seen_episodes.warning, self.playback.warning)
         self.state_warning = " ".join(w for w in problems if w) or None
         self._settings = Settings.from_dict(data)
         for raw in data.get("queue") or []:
@@ -149,8 +155,9 @@ class QueueManager:
             if broadcast:
                 self._broadcast({"type": "settings", **changed})
             self._persist()
-            if "concurrency" in changed:
-                self._wake.set()
+            if any(k.startswith("hours_") for k in changed):
+                self._say_state()
+            self._wake.set()
         return changed
 
     def push_history(self, url: str) -> None:
@@ -165,7 +172,9 @@ class QueueManager:
 
     def add(self, videos: list[dict[str, Any]], quality: str | None,
             sponsorblock: list[str], sb_mode: str = "remove",
-            source: str = "youtube") -> list[QueueItem]:
+            source: str = "youtube", follow: str | None = None) -> list[QueueItem]:
+        """Queue `videos`. `follow` is the followed channel they came from, if
+        Chive found them by itself: your own last choices then stay as they are."""
         source = source if source in SOURCES else "youtube"
         clean_sb: list[str] = []
         if source == "podcast":
@@ -208,6 +217,8 @@ class QueueManager:
                 identity = _identity(source, vid, collection)
                 if identity in existing:
                     continue
+                if follow:
+                    extra["follow"] = follow
                 if v.get("force") is True:      # "Download again"
                     extra["force"] = True
                 item = QueueItem(
@@ -221,13 +232,13 @@ class QueueManager:
                 self._order.append(item.id)
                 existing.add(identity)
                 added.append(item)
-        if source == "podcast":
-            self.seen_episodes.add(library.episode_key(i.collection or "", i.video_id) for i in added)
+        if source == "podcast" or follow:
+            self.seen_episodes.add(_seen_keys(added))
         if added:
             # One event per batch — queueing a 500-episode feed must not send
             # 500 events (each a full client re-render; overflowing buffers).
             self._broadcast({"type": "queued", "items": [asdict(i) for i in added]})
-            if source == "youtube":
+            if source == "youtube" and not follow:
                 self.update_settings({"last_quality": quality, "last_sponsorblock": clean_sb,
                                       "last_sb_mode": sb_mode}, broadcast=False)
             self._persist()
@@ -264,9 +275,8 @@ class QueueManager:
         for it in items:
             self._close_item_log(it.id)
         if forget_failed:
-            # A followed show may try its failed episodes again at the next check.
-            self.seen_episodes.forget(library.episode_key(i.collection or "", i.video_id) for i in items
-                                      if i.status == "failed" and i.source == "podcast")
+            # What failed may be tried again at the next check of its show or channel.
+            self.seen_episodes.forget(_seen_keys(i for i in items if i.status == "failed"))
         self._broadcast({"type": "cleared", "ids": [i.id for i in items]})
         self._persist()
         return len(items), batch.token
@@ -292,8 +302,7 @@ class QueueManager:
             order = list(self._order)
         self._forget_removed(_Removed(token, left_out, []))
         if back:
-            self.seen_episodes.add(library.episode_key(i.collection or "", i.video_id)
-                                   for i in back.values() if i.source == "podcast")
+            self.seen_episodes.add(_seen_keys(back.values()))
             self._broadcast({"type": "restored", "items": restored, "order": order})
             self._persist()
             self._wake.set()
@@ -306,8 +315,80 @@ class QueueManager:
                 self._logs.pop(it.id, None)
             self._delete_log_file(it.id)
 
+    def set_options(self, item_ids: Iterable[str], changes: dict[str, Any]) -> int:
+        """Give items that aren't running or done their own `quality`,
+        `sponsorblock`, `sponsorblock_mode` and `subtitles` (None: as in
+        Settings), as far as each applies to them. Returns how many changed."""
+        wanted = set(item_ids)
+        quality, sb = changes.get("quality"), changes.get("sponsorblock")
+        mode, subtitles = changes.get("sponsorblock_mode"), changes.get("subtitles")
+        if quality is not None and quality not in config.QUALITY_PRESETS:
+            raise ValueError(f"unknown quality preset: {quality}")
+        if sb is not None and (not isinstance(sb, list)
+                               or any(c not in config.SPONSORBLOCK_CATEGORIES for c in sb)):
+            raise ValueError("unknown SponsorBlock category")
+        if mode is not None and mode not in config.SPONSORBLOCK_MODES:
+            raise ValueError(f"unknown SponsorBlock mode: {mode}")
+        if subtitles not in (None, True, False):
+            raise ValueError("subtitles must be true, false or null")
+        snaps = []
+        with self._lock:
+            for it in map(self._items.get, self._order):
+                if it.id not in wanted or it.status in ("downloading", "completed"):
+                    continue
+                before = asdict(it)
+                offered = _offered(it.source)
+                if quality in offered and quality != it.quality:
+                    it.quality = quality
+                    it.progress = 0.0           # another format starts from the beginning
+                    it.total_bytes = it.downloaded_bytes = None
+                if it.source == "youtube":
+                    it.sponsorblock = it.sponsorblock if sb is None else list(sb)
+                    it.sponsorblock_mode = mode or it.sponsorblock_mode
+                if "subtitles" in changes and it.source in ("youtube", "web"):
+                    it.extra.pop("subtitles", None)
+                    if subtitles is not None:
+                        it.extra["subtitles"] = subtitles
+                if asdict(it) != before:
+                    snaps.append(asdict(it))
+        self._changed(snaps)
+        return len(snaps)
+
+    def move(self, item_ids: Iterable[str], before: str | None = None, up_next: bool = False) -> int:
+        """Move waiting items, in the order they have, to just `before` another
+        one (None: to the end), or `up_next`: ahead of everything that waits.
+        Returns how many there were to move."""
+        wanted = set(item_ids)
+        with self._lock:
+            def waits(iid: str) -> bool:
+                return self._items[iid].status in _WAITING
+
+            old = self._order
+            moving = [i for i in old if i in wanted and waits(i)]
+            going = set(moving)
+            rest = [i for i in old if i not in going]
+            if up_next:
+                at = next((n for n, i in enumerate(rest) if waits(i)), None)
+                if at is None:      # nothing else is waiting
+                    return len(moving)
+            elif before is None:
+                at = len(rest)
+            elif before in old:     # dropped on one that moves too: on what follows it
+                after = [i for i in old[old.index(before):] if i not in going]
+                at = rest.index(after[0]) if after else len(rest)
+            else:
+                return 0
+            self._order = order = rest[:at] + moving + rest[at:]
+            if order == old:
+                return len(moving)
+            self._broadcast({"type": "order", "order": order})      # (in here: the last one must win)
+        self._persist()
+        return len(moving)
+
     def retry(self, item_id: str) -> bool:
-        return self._requeue(lambda it: it.id == item_id and it.status in {"failed", "cancelled"}) == 1
+        """Try again now, also when it would by itself later."""
+        return self._requeue(lambda it: it.id == item_id
+                             and (it.status in {"failed", "cancelled"} or it.retry_at() > 0)) == 1
 
     def retry_failed(self) -> int:
         """Put every failed download back in line (not the ones you cancelled)."""
@@ -323,6 +404,7 @@ class QueueManager:
         with self._lock:
             items = [it for it in map(self._items.get, self._order) if goes(it)]
             for it in items:
+                it.extra.pop("retry", None)
                 if it.status == "paused":
                     # Keep the last percent so the bar holds its place until yt-dlp
                     # reports progress off the .part file, instead of snapping to 0%.
@@ -381,11 +463,31 @@ class QueueManager:
         self._changed(snaps)
         return len(snaps) + launching + stopped
 
-    def start(self) -> None:
+    def start(self, now: bool = False) -> None:
+        """Start the queue; with `now`, without waiting for the chosen hours."""
         with self._lock:
             self._running, self._held = True, False
+            if now:
+                self._hours_off_until = self._opens_at() or 0.0
+        self._say_state()
         self._wake.set()
-        self._broadcast({"type": "state", "running": True})
+
+    def _opens_at(self) -> float | None:
+        """When downloads may start again; None if they may now (caller holds lock)."""
+        s = self._settings
+        if not s.hours_limited or time.time() < self._hours_off_until:
+            return None
+        return schedule.opens_at(s.hours_from, s.hours_to)
+
+    def state(self) -> dict[str, Any]:
+        with self._lock:
+            return {"running": self._running, "opens_at": self._opens_at()}
+
+    def _say_state(self) -> None:
+        state = self.state()
+        with self._lock:
+            self._told_opens_at = state["opens_at"]
+        self._broadcast({"type": "state", **state})
 
     def start_unless_held(self) -> bool:
         """Start on Chive's own initiative: not if the user, or a full disk,
@@ -399,7 +501,8 @@ class QueueManager:
     def pause(self) -> None:
         with self._lock:
             self._running, self._held = False, True
-        self._broadcast({"type": "state", "running": False})
+            self._hours_off_until = 0.0
+        self._say_state()
 
     def is_running(self) -> bool:
         with self._lock:
@@ -408,6 +511,10 @@ class QueueManager:
     def snapshot(self) -> list[dict[str, Any]]:
         with self._lock:
             return [asdict(self._items[i]) for i in self._order]
+
+    def order(self) -> list[str]:
+        with self._lock:
+            return list(self._order)
 
     def item(self, item_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -582,17 +689,40 @@ class QueueManager:
             return None
         if len(self._active_procs) + len(self._dispatched) >= self._settings.concurrency:
             return None
+        if self._opens_at() is not None:
+            return None
+        now = time.time()
         for iid in self._order:
             it = self._items[iid]
-            if it.status == "pending" and iid not in self._active_procs and iid not in self._dispatched:
+            if (it.status == "pending" and it.retry_at() <= now
+                    and iid not in self._active_procs and iid not in self._dispatched):
                 self._dispatched.add(iid)
                 return it
         return None
 
+    def _nap(self) -> float | None:
+        """How long the dispatcher may sleep: until something is due, if it is."""
+        with self._lock:
+            if not self._running:
+                return None
+            now = time.time()
+            due = [it.retry_at() for it in self._items.values() if it.retry_at() > now]
+            if self._settings.hours_limited:
+                due.append(self._opens_at() or now + _NAP)      # …or until the hours end
+            return min(max(min(due) - now, 0.05), _NAP) if due else None
+
+    def _announce_hours(self) -> None:
+        """Tell the page when the hours begin or end."""
+        with self._lock:
+            changed = self._running and self._opens_at() != self._told_opens_at
+        if changed:
+            self._say_state()
+
     def _dispatch_loop(self) -> None:
         while True:
-            self._wake.wait()
+            self._wake.wait(self._nap())
             self._wake.clear()
+            self._announce_hours()
             while True:
                 with self._lock:
                     item = self._next_item()
@@ -629,7 +759,7 @@ class QueueManager:
             already_held, self._running, self._held = not self._running, False, True
         if already_held:        # another worker noticed first
             return
-        self._broadcast({"type": "state", "running": False})
+        self._say_state()
         self._broadcast({"type": "disk", "free_bytes": free, "low": True, "held": True})
 
     def _download(self, item: QueueItem) -> None:
@@ -696,13 +826,32 @@ class QueueManager:
             self._end_item(item, "completed", "Saved")
         elif rc < 0 or (config.IS_WINDOWS and rc in _WINDOWS_CTRL_EXIT):
             self._end_item(item, "cancelled", "Stopped")
-        else:
+        elif outcome != progress.NETWORK or not self._try_again_later(item):
             self._end_item(item, "failed", item.message or f"yt-dlp exited {rc}")
         self._wake.set()
 
+    def _try_again_later(self, item: QueueItem) -> bool:
+        """Put an item back in line for a later try. False once it had them all."""
+        with self._lock:
+            retry = item.extra.get("retry")
+            count = retry.get("count", 0) if isinstance(retry, dict) else 0
+            if not self._settings.auto_retry or count >= len(schedule.RETRY_DELAYS):
+                return False
+            at = time.time() + schedule.RETRY_DELAYS[count]
+            item.extra["retry"] = {"count": count + 1, "at": at}
+            item.status = "pending"
+            item.reset_transfer()
+            snap = asdict(item)
+        self._log_line(item.id, f"=== {item.message} — trying again at "
+                                f"{time.strftime('%H:%M', time.localtime(at))}")
+        self._close_item_log(item.id)
+        self._changed([snap])
+        return True
+
     def _consume_output(self, item: QueueItem, proc: subprocess.Popen, cmd: list[str]) -> str | None:
-        """Stream the child's output into progress, events and the log.
-        Returns ARCHIVED / ON_DISK when yt-dlp skipped the download."""
+        """Stream the child's output into progress, events and the log. Returns
+        ARCHIVED / ON_DISK when yt-dlp skipped the download, NETWORK when its
+        last error was one."""
         outcome: str | None = None
         last_emit = 0.0
         last_sent: tuple[float, str | None] = (-1.0, None)
@@ -728,8 +877,10 @@ class QueueManager:
                 with self._lock:
                     kind = progress.apply_line(item, line)
                     pct = item.progress
-                if kind in (progress.ARCHIVED, progress.ON_DISK):
+                if kind in (progress.ARCHIVED, progress.ON_DISK, progress.NETWORK):
                     outcome = kind
+                elif kind == progress.ERROR and outcome == progress.NETWORK:
+                    outcome = None
                 if kind == progress.PROGRESS:
                     # Raw progress arrives many times a second; the log gets a
                     # readable summary every 10% instead.
@@ -791,6 +942,8 @@ class QueueManager:
             item.message = message
             item.finished_at = time.time()
             item.reset_transfer()
+            if status in FINISHED_STATUSES:
+                item.extra.pop("retry", None)
             if status == "completed":
                 item.progress = 100.0
                 size = _files_size(item)     # real size beats the estimate
@@ -856,6 +1009,17 @@ def _identity(source: str, video_id: str, collection: str | None) -> tuple[str, 
     """What makes an item the same as another. Ids are only unique within a
     source, and a podcast's only within its show (some just count 1, 2, 3…)."""
     return (source, collection or "", video_id) if source == "podcast" else (source, video_id)
+
+
+def _offered(source: str) -> Iterable[str]:
+    """The qualities an item can have. (An episode is saved as published.)"""
+    return {"podcast": (), "music": config.MUSIC_FORMATS}.get(source, config.QUALITY_PRESETS)
+
+
+def _seen_keys(items: Iterable[QueueItem]) -> list[str]:
+    """How SeenEpisodes knows these: podcast episodes, and videos of followed channels."""
+    shows = ((i.collection or "" if i.source == "podcast" else i.extra.get("follow"), i) for i in items)
+    return [library.episode_key(show, i.video_id) for show, i in shows if show is not None]
 
 
 def _put_back(order: list[str], back: Iterable[str], before: list[str]) -> list[str]:

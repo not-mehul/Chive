@@ -261,7 +261,7 @@ def create_app(manager: QueueManager,
     def api_web_resolve():
         return _resolved(web.resolve, _body().get("url") or "", "web")
 
-    # ----- podcast follows ----------------------------------------------------
+    # ----- follows ----------------------------------------------------
 
     @app.get("/api/podcast/follows")
     def api_follows():
@@ -284,10 +284,33 @@ def create_app(manager: QueueManager,
 
     @app.post("/api/podcast/sync")
     def api_sync():
-        result = subscriptions.sync(manager, _body().get("feed_url"))
+        return _check_follows("podcast", _body().get("feed_url"))
+
+    def _check_follows(kind, only):
+        result = subscriptions.sync(manager, kind, only)
         if result["added"]:
             manager.start()
         return jsonify(result)
+
+    @app.post("/api/youtube/follow")
+    def api_channel_follow():
+        data = _body()
+        try:
+            follows = subscriptions.follow_channel(manager, data.get("url") or "",
+                                                   data.get("shorts") is True, data.get("quality"))
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        except RuntimeError as exc:
+            return _error(str(exc), 502)
+        return jsonify({"follows": follows})
+
+    @app.post("/api/youtube/unfollow")
+    def api_channel_unfollow():
+        return jsonify({"follows": subscriptions.unfollow_channel(manager, _body().get("url") or "")})
+
+    @app.post("/api/youtube/sync")
+    def api_channel_sync():
+        return _check_follows("channel", _body().get("url"))
 
     @app.get("/api/podcast/opml")
     def api_opml_export():
@@ -313,11 +336,36 @@ def create_app(manager: QueueManager,
     def api_library():
         a = request.args
         sort = a.get("sort") if a.get("sort") in catalog.SORTS else "recent"
-        return jsonify(catalog.list_library(
-            manager.download_dir, manager.library, query=a.get("q", ""),
-            source=a.get("source") if a.get("source") in catalog.SOURCES else "",
+        found = catalog.list_library(
+            manager.download_dir, manager.library, query=a.get("q", ""), source=_library_source(),
             sort=sort, offset=_int_arg(a, "offset", 0, lo=0),
-            limit=_int_arg(a, "limit", 60, lo=1, hi=5000)))
+            limit=_int_arg(a, "limit", 60, lo=1, hi=5000), folder=a.get("folder"))
+        for it in found["items"]:
+            it.update(manager.playback.of(it["path"]))
+        return jsonify(found)
+
+    def _library_source():
+        source = request.args.get("source")
+        return source if source in catalog.SOURCES else ""
+
+    @app.get("/api/library/groups")
+    def api_library_groups():
+        a = request.args
+        return jsonify(catalog.list_groups(manager.download_dir, manager.library, query=a.get("q", ""),
+                                           source=_library_source(), sort=a.get("sort", "")))
+
+    @app.post("/api/library/position")
+    def api_library_position():
+        """Where the player is in a file, to go on from there another time."""
+        data = _body()
+        try:
+            path = catalog.resolve_rel(manager.download_dir, data.get("path") or "", catalog.MEDIA_EXTS)
+            rel = catalog.rel_of(manager.download_dir, path)
+            return jsonify(manager.playback.note(rel, data.get("position"), data.get("duration")))
+        except (TypeError, ValueError) as exc:
+            return _error(str(exc), 400)
+        except FileNotFoundError:
+            return _error("file not found", 404)
 
     @app.route("/api/library/file", methods=["GET", "HEAD"])
     def api_library_file():
@@ -340,6 +388,7 @@ def create_app(manager: QueueManager,
             return _error("file not found", 404)
         except OSError as exc:
             return _error(f"could not delete: {exc}", 500)
+        manager.playback.forget(_body().get("path"))
         item = result.pop("item")
         still_there = item and item["video_id"] in manager.library.ids(
             manager.download_dir, item["source"], item["collection"])      # an album's other tracks
@@ -366,7 +415,7 @@ def create_app(manager: QueueManager,
 
     @app.get("/api/queue")
     def api_queue():
-        return jsonify({"items": manager.snapshot(), "running": manager.is_running(),
+        return jsonify({"items": manager.snapshot(), **manager.state(),
                         "download_dir": str(manager.download_dir)})
 
     @app.post("/api/queue/add")
@@ -401,15 +450,41 @@ def create_app(manager: QueueManager,
             return _error("id is required", 400)
         return jsonify({"ok": bool(action(item_id))})
 
+    def _ids():
+        """The items a request is about: one (`id`) or several (`ids`)."""
+        ids = _body().get("ids", [_body().get("id")])
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
+            raise ValueError("id, or a list of ids, is required")
+        return ids
+
     @app.post("/api/queue/remove")
     def api_queue_remove():
-        """One item (`id`) or several (`ids`); `undo` brings them back."""
-        data = _body()
-        ids = data.get("ids", [data.get("id")])
-        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
-            return _error("id, or a list of ids, is required", 400)
-        removed, undo = manager.remove_many(ids)
+        """`undo` brings them back."""
+        try:
+            removed, undo = manager.remove_many(_ids())
+        except ValueError as exc:
+            return _error(str(exc), 400)
         return jsonify({"ok": removed > 0, "removed": removed, "undo": undo})
+
+    @app.post("/api/queue/options")
+    def api_queue_options():
+        """Quality, SponsorBlock and subtitles for these items only."""
+        try:
+            return jsonify({"changed": manager.set_options(_ids(), _body())})
+        except (ValueError, TypeError) as exc:
+            return _error(str(exc), 400)
+
+    @app.post("/api/queue/move")
+    def api_queue_move():
+        """To before another item (`before`), to the end (null), or up next (`next`)."""
+        before = _body().get("before")
+        if before is not None and not isinstance(before, str):
+            return _error("before must be an id", 400)
+        try:
+            moved = manager.move(_ids(), before, up_next=_body().get("next") is True)
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        return jsonify({"moved": moved, "order": manager.order()})
 
     @app.post("/api/queue/undo")
     def api_queue_undo():
@@ -453,13 +528,13 @@ def create_app(manager: QueueManager,
 
     @app.post("/api/queue/start")
     def api_queue_start():
-        manager.start()
-        return jsonify({"running": True})
+        manager.start(now=_body().get("now") is True)
+        return jsonify(manager.state())
 
     @app.post("/api/queue/pause")
     def api_queue_pause():
         manager.pause()
-        return jsonify({"running": False})
+        return jsonify(manager.state())
 
     @app.post("/api/queue/reveal")
     def api_queue_reveal():
@@ -529,8 +604,7 @@ def create_app(manager: QueueManager,
             # starts never runs this, so nothing would unregister its listener.
             listener = manager.listen()
             try:
-                snapshot = {"type": "snapshot", "items": manager.snapshot(),
-                            "running": manager.is_running()}
+                snapshot = {"type": "snapshot", "items": manager.snapshot(), **manager.state()}
                 yield f"data: {json.dumps(snapshot, default=str)}\n\n".encode()
                 while True:
                     try:

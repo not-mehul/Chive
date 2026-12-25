@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  applyQueueEvent, isIndeterminate, itemKey, queueStats, queueSummary, queuedKeys, statusText,
+  applyQueueEvent, isIndeterminate, itemKey, queueStats, queueSummary, queuedKeys, retryAt,
+  statusText, stepTarget,
 } from "../../static/js/queue-model.js";
 
 const item = (id, status = "pending", extra = {}) => ({ id, video_id: `v-${id}`, status, ...extra });
@@ -139,4 +140,37 @@ test("queue progress counts finished items and parts of the others", () => {
   assert.equal(queueStats([]).percent, 0);
   assert.equal(queueStats([item("a", "completed"), item("b", "downloading", { progress: 50 }), item("c"),
     item("d", "failed")]).percent, 63);
+});
+
+test("an order event moves the rows, and unknown ones go last", () => {
+  const r = applyQueueEvent([item("a"), item("b"), item("new"), item("c")], { type: "order", order: ["c", "a", "b"] });
+  assert.deepEqual(r.queue.map((x) => x.id), ["c", "a", "b", "new"]);
+  assert.equal(r.redraw, "all");
+});
+
+test("moving one place skips what isn't waiting", () => {
+  const q = [item("a"), item("done", "completed"), item("b", "paused"), item("c"), item("busy", "downloading")];
+  assert.equal(stepTarget(q, "b", -1), "a");
+  assert.equal(stepTarget(q, "a", 1), "c");
+  assert.equal(stepTarget(q, "b", 1), "busy");
+  assert.equal(stepTarget(q.slice(0, 4), "b", 1), null, "to the end");
+  assert.equal(stepTarget(q, "a", -1), undefined);
+  assert.equal(stepTarget(q, "c", 1), undefined);
+});
+
+test("waiting for the hours, or for another try, is said with the time", () => {
+  const soon = Date.now() / 1000 + 600;
+  const late = item("a", "pending", { message: "No connection", extra: { retry: { count: 1, at: soon } } });
+  assert.match(statusText(late), /^Trying again at .+ · No connection$/);
+  assert.equal(statusText({ ...late, extra: { retry: { at: 5 } } }), "Queued");
+  assert.equal(retryAt({ ...late, status: "paused" }), 0);
+
+  const one = queueSummary(queueStats([late]), true);
+  assert.match(one.head, /^Trying again at/);
+  assert.equal(queueSummary(queueStats([late, item("b")]), true).head, "Starting…");
+  const night = queueSummary(queueStats([item("b")]), true, soon);
+  assert.match(night.head, /^Waiting until/);
+  assert.equal(night.action, "now");
+  assert.equal(queueSummary(queueStats([item("b")]), false, soon).head, "Queue stopped");
+  assert.match(queueSummary(queueStats([item("a", "downloading"), item("b")]), true, soon).detail, /^1 waiting until/);
 });

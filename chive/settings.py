@@ -6,12 +6,14 @@ validates values from both the API and the state file.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
 from . import config
+from .util import is_web_url
 
 
 class _Skip(Exception):
@@ -91,6 +93,22 @@ def _sync_hours(v: Any) -> int:
     return n
 
 
+def _clock(v: Any) -> str:
+    if not isinstance(v, str) or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
+        raise ValueError("expected a time such as 23:00")
+    return v
+
+
+def _speed_limit(v: Any) -> float:
+    try:
+        n = float(v or 0)
+    except (TypeError, ValueError):
+        n = -1
+    if not 0 <= n <= 10_000:        # also refuses NaN
+        raise ValueError("expected a number of MB per second (0 for no limit)")
+    return round(n, 2)
+
+
 def _follows(v: Any) -> list[dict[str, Any]]:
     """Followed podcasts: [{feed_url, name, artwork, since}] — deduped by feed."""
     if not isinstance(v, list):
@@ -107,6 +125,25 @@ def _follows(v: Any) -> list[dict[str, Any]]:
             "name": str(f.get("name") or feed)[:200],
             "artwork": f.get("artwork") if isinstance(f.get("artwork"), str) else None,
             "since": str(f.get("since") or "")[:8],
+        }
+    return list(out.values())
+
+
+def _channel_follows(v: Any) -> list[dict[str, Any]]:
+    """Followed channels and playlists: [{url, name, shorts, quality, since}]."""
+    if not isinstance(v, list):
+        raise _Skip
+    out: dict[str, dict[str, Any]] = {}
+    for f in v:
+        url = f.get("url") if isinstance(f, dict) else None
+        if not is_web_url(url):
+            continue
+        out[url] = {
+            "url": url,
+            "name": str(f.get("name") or url)[:200],
+            "shorts": _bool(f.get("shorts")),
+            "since": str(f.get("since") or "")[:8],
+            "quality": f["quality"] if f.get("quality") in config.QUALITY_PRESETS else config.DEFAULT_QUALITY,
         }
     return list(out.values())
 
@@ -139,11 +176,17 @@ _RULES: dict[str, Callable[[Any], Any]] = {
     "podcast_sync_hours": _sync_hours,
     "podcast_follows": _follows,
     "podcast_last_sync": lambda v: float(v),
+    "channel_follows": _channel_follows,
+    "auto_retry": _bool,
+    "speed_limit": _speed_limit,
+    "hours_limited": _bool,
+    "hours_from": _clock,
+    "hours_to": _clock,
 }
 
 # Settings the API may change directly. History is appended by scrapes and
-# follows are managed through the podcast follow/unfollow/import endpoints.
-API_FIELDS = frozenset(_RULES) - {"history", "podcast_follows", "podcast_last_sync"}
+# follows are managed through the follow/unfollow/import endpoints.
+API_FIELDS = frozenset(_RULES) - {"history", "podcast_follows", "podcast_last_sync", "channel_follows"}
 
 
 @dataclass
@@ -166,9 +209,15 @@ class Settings:
     last_sb_mode: str = "remove"
     music_format: str = config.DEFAULT_MUSIC_FORMAT
     music_keep_full: bool = False      # keep the unsplit album file too
-    podcast_sync_hours: int = 0        # auto-check followed shows (0 = off)
+    podcast_sync_hours: int = 0        # auto-check followed shows and channels (0 = off)
     podcast_follows: list[dict[str, Any]] = field(default_factory=list)
     podcast_last_sync: float = 0.0     # epoch seconds of the last auto-check
+    channel_follows: list[dict[str, Any]] = field(default_factory=list)
+    auto_retry: bool = True            # try again later after a network error
+    speed_limit: float = 0.0           # MB/s for each download (0 = none)
+    hours_limited: bool = False        # only start downloads between these times
+    hours_from: str = "23:00"
+    hours_to: str = "07:00"
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Settings:
@@ -228,7 +277,8 @@ class Settings:
     def copy(self) -> Settings:
         return replace(self, history=list(self.history),
                        last_sponsorblock=list(self.last_sponsorblock),
-                       podcast_follows=[dict(f) for f in self.podcast_follows])
+                       podcast_follows=[dict(f) for f in self.podcast_follows],
+                       channel_follows=[dict(f) for f in self.channel_follows])
 
 
 def _jsonable(v: Any) -> Any:

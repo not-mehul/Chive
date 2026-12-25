@@ -1,10 +1,14 @@
-"""Followed podcasts: follow/unfollow, OPML, and syncing new episodes.
+"""Followed podcasts and channels: follow/unfollow, OPML, and syncing.
 
 Following a show means "keep it archived from now on": a sync queues every
 episode published since you followed it, once. Episodes you already have, or
 that you deleted or removed from the queue, aren't queued again. (The back
 catalogue stays one "Queue all" click away.) Syncs run on demand, and
 optionally every N hours in the background.
+
+YouTube channels and playlists work the same, except that YouTube only gives
+rough dates ("3 weeks ago"). So following one remembers the videos that are
+there at that moment, and anything not seen before is new.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ import threading
 import time
 from typing import Any
 
-from . import feeds, library, podcasts
+from . import config, feeds, library, podcasts, youtube
 from .manager import QueueManager
 
 
@@ -78,27 +82,109 @@ def _sync_show(manager: QueueManager, show: dict[str, Any], queue: list[dict[str
     return len(manager.add(fresh, None, [], source="podcast")) if fresh else 0
 
 
-def sync(manager: QueueManager, feed_url: str | None = None) -> dict[str, Any]:
-    """Queue new episodes of one followed show (or all). Returns
+# ----- YouTube channels and playlists ----------------------------------------
+
+
+def channel_follows(manager: QueueManager) -> list[dict[str, Any]]:
+    return manager.settings_copy().channel_follows
+
+
+def follow_channel(manager: QueueManager, url: str, shorts: bool = False,
+                   quality: str | None = None) -> list[dict[str, Any]]:
+    """Follow a channel or playlist. Raises ValueError for a bad address, and
+    RuntimeError if it can't be looked up."""
+    kind, url = youtube.validate_source(url)
+    if kind != "url":
+        raise ValueError("Enter a channel or playlist address")
+    entries = _latest(manager, url, fresh=False)
+    if not entries:
+        raise RuntimeError("Nothing found there to follow")
+    known = {f["url"]: f for f in channel_follows(manager)}
+    if url not in known:
+        manager.seen_episodes.add(library.episode_key(url, e["id"]) for e in entries if e.get("id"))
+    # Rough dates are never too early, so nothing new is dated before this.
+    yesterday = time.strftime("%Y%m%d", time.localtime(time.time() - 86400))
+    since = known[url]["since"] if url in known else yesterday
+    known[url] = {"url": url, "name": youtube.list_name(entries, url), "shorts": shorts,
+                  "quality": quality, "since": since}
+    manager.update_settings({"channel_follows": list(known.values())})
+    return channel_follows(manager)
+
+
+def unfollow_channel(manager: QueueManager, url: str) -> list[dict[str, Any]]:
+    manager.update_settings({"channel_follows": [f for f in channel_follows(manager) if f["url"] != url]})
+    return channel_follows(manager)
+
+
+def _latest(manager: QueueManager, url: str, fresh: bool = True) -> list[dict[str, Any]]:
+    """The newest videos of a channel. A playlist is read whole: new ones may
+    be added at its end."""
+    end = config.SCRAPE_ALL_CAP if youtube.is_playlist(url) else config.FOLLOW_WINDOW
+    return youtube.fetch_entries(url, end, manager.settings_copy().cookie_args(), fresh=fresh)
+
+
+def _sync_channel(manager: QueueManager, follow: dict[str, Any]) -> int:
+    """Queue a followed channel's new videos; returns how many were added."""
+    url = follow["url"]
+    settings = manager.settings_copy()
+    key = lambda e: library.episode_key(url, e["id"])       # noqa: E731
+
+    def unseen(entries):
+        return [e for e in entries if e.get("id") and key(e) not in manager.seen_episodes]
+
+    new = unseen(_latest(manager, url))
+    if len(new) >= config.FOLLOW_WINDOW and not youtube.is_playlist(url):
+        # More than fits the window, after a long time away: look at the rest.
+        new = unseen(youtube.fetch_entries(url, config.SCRAPE_ALL_CAP, settings.cookie_args(), fresh=True))
+    # Not out yet, or for members only: look again next time.
+    ready = [e for e in new if e.get("live_status") not in ("is_live", "is_upcoming", "post_live")
+             and (settings.cookie_args() or e.get("availability") not in _MEMBERS)]
+    have = manager.downloaded_ids("youtube")
+    # An old video can turn up in a channel's newest when others are deleted.
+    since = "" if youtube.is_playlist(url) else follow["since"]
+    wanted = [e for e in ready if e["id"] not in have and (e.get("upload_date") or since) >= since
+              and (follow["shorts"] or not youtube.is_short(e.get("url")))]
+    added = manager.add([youtube.entry_to_video(e) for e in reversed(wanted)], follow["quality"],
+                        settings.last_sponsorblock, sb_mode=settings.last_sb_mode, follow=url)
+    manager.seen_episodes.add(key(e) for e in ready)
+    return len(added)
+
+
+_MEMBERS = ("subscriber_only", "premium_only")
+
+
+# ----- checking ----------------------------------------------------------------
+
+
+def sync(manager: QueueManager, kind: str | None = None, only: str | None = None) -> dict[str, Any]:
+    """Queue what is new in the followed podcasts, channels (`kind`) or both, or
+    in the `only` one with that address. Returns
     {"added": n, "shows": {name: n}, "errors": {name: message}}."""
-    targets = [f for f in follows(manager) if feed_url in (None, f["feed_url"])]
     queue = manager.snapshot()
+    checks = []
+    if kind in (None, "podcast"):
+        checks += [(f, f["feed_url"], lambda f: _sync_show(manager, f, queue)) for f in follows(manager)]
+    if kind in (None, "channel"):
+        checks += [(f, f["url"], lambda f: _sync_channel(manager, f)) for f in channel_follows(manager)]
     added_total, per_show, errors = 0, {}, {}
-    for show in targets:
+    for show, address, check in checks:
+        if only not in (None, address):
+            continue
         try:
-            added = _sync_show(manager, show, queue)
+            added = check(show)
         except Exception as exc:  # one broken feed must not stop the others
             errors[show["name"]] = str(exc) or exc.__class__.__name__
             continue
         if added:
             per_show[show["name"]] = added
             added_total += added
-    manager.update_settings({"podcast_last_sync": time.time()}, broadcast=False)
+    if kind is None and only is None:
+        manager.update_settings({"podcast_last_sync": time.time()}, broadcast=False)
     return {"added": added_total, "shows": per_show, "errors": errors}
 
 
 class AutoSync:
-    """Background thread: syncs followed shows every `podcast_sync_hours`
+    """Background thread: syncs followed shows and channels every `podcast_sync_hours`
     and starts the queue when something new was found."""
 
     def __init__(self, manager: QueueManager, tick: float = 60.0) -> None:
@@ -112,7 +198,7 @@ class AutoSync:
 
     def due(self, now: float | None = None) -> bool:
         s = self.manager.settings_copy()
-        if not s.podcast_sync_hours or not s.podcast_follows:
+        if not s.podcast_sync_hours or not (s.podcast_follows or s.channel_follows):
             return False
         return (now or time.time()) - s.podcast_last_sync >= s.podcast_sync_hours * 3600
 
@@ -122,7 +208,7 @@ class AutoSync:
         result = sync(self.manager)
         if result["added"]:
             held = not self.manager.start_unless_held()
-            self.manager.notify(f"New podcast episodes: {result['added']} queued"
+            self.manager.notify(f"New from what you follow: {result['added']} queued"
                                 + (" — the queue is on hold" if held else ""))
         return result
 
@@ -132,4 +218,4 @@ class AutoSync:
             try:
                 self.run_once()
             except Exception as exc:  # never let the thread die
-                print(f"[chive] podcast auto-sync failed: {exc}", file=sys.stderr)
+                print(f"[chive] checking follows failed: {exc}", file=sys.stderr)
