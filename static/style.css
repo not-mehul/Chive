@@ -433,8 +433,9 @@ input[type="search"]:focus { border-color: var(--text-mute); }
   color: var(--on-accent);
   box-shadow: 0 0 40px rgba(var(--chive-rgb), 0.28);
 }
-.btn-primary:hover:not(:disabled) { background: var(--chive-hover); }
-.btn-primary:disabled {
+.btn-primary:hover:not(:disabled, [aria-busy="true"]) { background: var(--chive-hover); }
+.btn-primary:disabled,
+.btn-primary[aria-busy="true"] {
   background: var(--disabled-bg);
   color: var(--text-decor);
   box-shadow: none;

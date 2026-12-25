@@ -81,7 +81,19 @@ const tests = {
     await sleep(500);
     assert.equal(await page.locator(".video-card").count(), 0);
     assert.ok(await page.locator("#grid-section").isHidden());
-    assert.ok(await page.locator("#scrape-btn").isEnabled());
+    assert.equal(await page.locator("#scrape-btn").getAttribute("aria-busy"), "false");
+  },
+
+  async "Enter on another channel replaces a lookup that is still running"({ page, on, fetchSource, requests }) {
+    const slow = gate();
+    await on("/api/scrape", async ({ url }) => { if (url === "@slow") await slow.opened; return listing([video(url.slice(1))]); });
+    await fetchSource("@slow");
+    await until(() => requests.length, "the first lookup");
+    await fetchSource("@other");
+    await page.waitForSelector('.video-card:has-text("Video other")');
+    slow.open();
+    await sleep(300);
+    assert.match(await page.locator(".video-card").innerText(), /Video other/);
   },
 
   async "the title filter shows the results for what was typed last"({ page, on, fetchSource, requests }) {

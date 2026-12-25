@@ -1,8 +1,10 @@
 """Real downloads through chive/ytdlp_runner.py and real yt-dlp — offline, from
 a local HTTP server. Skipped when the yt_dlp module isn't installed."""
 
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -309,6 +311,56 @@ class VideoIntegrationTests(unittest.TestCase):
         for it in items:
             wait_for(lambda it=it: status_of(m, it.id) in ("completed", "failed"), timeout=60)
             self.assertEqual(m.item(it.id)["message"], "Saved")
+
+
+@unittest.skipUnless(ytdlp.runner_cmd() and HAS_FFMPEG and os.name != "nt", "needs yt_dlp, ffmpeg and symlinks")
+class SponsorCutTests(unittest.TestCase):
+    """A 10-second video with a sponsor from 2 to 5 s, and a stand-in for the
+    SponsorBlock service."""
+
+    def setUp(self):
+        d = support.tmpdir()
+        self.media = MediaServer()
+        self.addCleanup(self.media.close)
+        base = self.media.add("clip.mp4", 1).removesuffix("clip.mp4")
+        self.media.files["clip.mp4"] = make_video(d / "clip.mp4", 10).read_bytes()
+        segment = {"segment": [2, 5], "category": "sponsor", "actionType": "skip", "videoDuration": 10, "UUID": "x"}
+        sha = hashlib.sha256(b"abcdefghijk").hexdigest()[:4]
+        self.media.files[f"api/skipSegments/{sha}"] = json.dumps(
+            [{"videoID": "abcdefghijk", "segments": [segment]}]).encode()
+        info = d / "v.info.json"
+        info.write_text(json.dumps({
+            "id": "abcdefghijk", "title": "Clip", "extractor": "youtube", "extractor_key": "Youtube",
+            "webpage_url": base, "duration": 10,
+            "formats": [{"format_id": "1", "url": base + "clip.mp4", "ext": "mp4", "height": 240, "width": 320,
+                         "vcodec": "avc1", "acodec": "mp4a", "protocol": "http"}]}), encoding="utf-8")
+        self.s = Settings()
+        self.s.update({"download_dir": str(d / "dl"), "use_archive": False, "embed_thumbnail": False})
+        self.cmd = commands.build_command(make_item(sponsorblock=["sponsor"]), self.s)[:-2] + [
+            "--sponsorblock-api", base.rstrip("/"), "--load-info-json", str(info)]
+        self.tools = support.tmpdir()
+
+    def _run(self, *tools):
+        """Download with only these programs installed."""
+        for tool in tools:
+            (self.tools / tool).symlink_to(shutil.which(tool))
+        r = subprocess.run(self.cmd, capture_output=True, encoding="utf-8", timeout=60,
+                           env={**os.environ, "PATH": str(self.tools)})
+        files = list(Path(self.s.download_dir).rglob("*.mp4"))
+        return r.returncode, r.stdout + r.stderr, files
+
+    def test_the_cut_is_the_same_without_ffprobe(self):
+        for tools in (("ffmpeg",), ("ffprobe",)):                # the second round has both
+            rc, out, files = self._run(*tools)
+            self.assertEqual((rc, len(files)), (0, 1), out)
+            self.assertAlmostEqual(probe(files[0])["duration"], 7, delta=0.5)
+            files[0].unlink()
+
+    def test_without_ffmpeg_the_error_names_ffmpeg(self):
+        rc, out, _ = self._run()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("ffmpeg not found", out)
+        self.assertNotIn("ffprobe", out)
 
 
 if __name__ == "__main__":

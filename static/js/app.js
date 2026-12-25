@@ -283,11 +283,12 @@ async function checkHealth() {
   const warn = [];
   if (!h.yt_dlp) warn.push("yt-dlp");
   if (!h.ffmpeg) warn.push("ffmpeg");
-  if (!h.ffprobe) warn.push("ffprobe (part of ffmpeg)");
+  // Only the standalone yt-dlp needs it; otherwise Chive manages with ffmpeg.
+  if (!h.ffprobe && h.yt_dlp_source === "binary") warn.push("ffprobe (part of ffmpeg)");
   const hint = $("#env-hint");
   hint.textContent = warn.length
     ? `Missing: ${warn.join(" · ")}. Downloads can fail until it's installed. If you just installed it, restart Chive.`
-    : "yt-dlp, ffmpeg and ffprobe detected.";
+    : "yt-dlp and ffmpeg detected.";
   const tools = $("#tools-banner");       // role=alert: only touch it when it changes
   if (tools.textContent !== hint.textContent) tools.textContent = hint.textContent;
   tools.hidden = !warn.length;
@@ -469,7 +470,9 @@ function resultsNote(text) {
 
 function setBusy(busy, label = "Fetching…") {
   const btn = $("#scrape-btn");
-  btn.disabled = busy;
+  // Not `disabled`: Enter would then do nothing until a slow lookup is over,
+  // while asking for something else should replace it.
+  btn.setAttribute("aria-busy", String(busy));
   btn.replaceChildren(...(busy ? [label] : FETCH_LABEL()));
 }
 

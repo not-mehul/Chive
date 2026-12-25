@@ -69,7 +69,8 @@ def ffmpeg_available() -> bool:
 
 def ffprobe_available() -> bool:
     """ffmpeg's companion. It normally comes along, but some builds and manual
-    copies leave it out, and cutting SponsorBlock segments fails without it."""
+    copies leave it out. The runner manages without it; the yt-dlp binary
+    can't cut SponsorBlock segments then."""
     return shutil.which("ffprobe") is not None
 
 

@@ -3,6 +3,14 @@
 All notable changes to Chive are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.3.1] — 2026-12-25
+
+### Fixed
+- Videos with SponsorBlock segments no longer fail with "ffprobe not found".
+  Chive measures them with ffmpeg when ffprobe is missing, so only ffmpeg is
+  needed. (The standalone yt-dlp program still needs both.)
+- Pressing Enter on another channel works while a lookup is still running.
+
 ## [1.3.0] — 2026-12-24
 
 ### Added
