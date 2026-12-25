@@ -270,8 +270,8 @@ const tests = {
   async "the queue bar is in view everywhere, and says and does what the queue needs"({ page, on, emit, requests, text }) {
     for (const path of ["start", "pause", "resume-all", "retry-failed"]) await on(`/api/queue/${path}`, () => ({ changed: 1 }));
     const inView = () => page.evaluate(() => {
-      const r = document.querySelector("#queue-bar").getBoundingClientRect();
-      return r.top >= 0 && r.bottom <= innerHeight + 1 && document.elementFromPoint(r.left + 5, r.bottom - 5).closest("#queue-bar") !== null;
+      const r = document.querySelector(".queue-bar-in").getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= innerHeight + 1 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).closest("#queue-bar") !== null;
     });
     assert.match(await text("#qb-status"), /Nothing queued/);
     assert.ok(await page.locator("#qb-go").isHidden());
@@ -357,6 +357,24 @@ const tests = {
     assert.equal(await page.evaluate(() => document.activeElement.id), "q-all", "focus stays with the queue's actions");
     await page.click('label[for="q-all"]');
     assert.ok(await page.locator('.qitem[data-id="q-b"] input').isChecked());
+  },
+
+  async "a download is a stem on the queue bar, which flowers when it is saved"({ page, emit }) {
+    const stems = () => page.locator("#patch .stem").evaluateAll((all) => all.map((n) => n.className.replace("stem ", "")));
+    const height = (n) => page.locator("#patch .stem").nth(n).evaluate((e) => Number(e.style.getPropertyValue("--grown")));
+    assert.ok(await page.locator("#patch").isHidden());
+    await emit({ type: "queued", items: [queued("a", "downloading"), queued("b", "pending")] });
+    assert.deepEqual(await stems(), ["growing", "sprout"]);
+    const before = await height(0);
+    await emit({ type: "progress", item: { ...queued("a", "downloading"), progress: 80 } });
+    assert.ok(await height(0) > before);
+    await emit({ type: "update", item: queued("a", "completed") });
+    assert.deepEqual(await stems(), ["bloom", "sprout"]);
+    assert.equal(await page.locator(".blossom-layer").count(), 0);      // not before the last one
+    await emit({ type: "update", item: queued("b", "completed") });
+    assert.equal(await page.locator(".blossom-layer").count(), 1);
+    await emit({ type: "cleared", ids: ["q-a", "q-b"] });
+    assert.ok(await page.locator("#patch").isHidden());
   },
 
   async "messages stack, and the same one isn't shown twice"({ page, emit }) {

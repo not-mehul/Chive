@@ -1,24 +1,7 @@
 // Easter eggs 🌱 — a console hello, the Konami code, and a blooming wordmark.
 
-import { $, el, toast } from "./dom.js";
-
-/** Purple-pompom confetti, as if a chive flower went to seed. */
-function blossomBurst(n = 28) {
-  if (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  const layer = el("div", { class: "blossom-layer", "aria-hidden": "true" });
-  document.body.appendChild(layer);
-  const glyphs = ["✿", "❀", "•", "✺", "🌱"];
-  for (let i = 0; i < n; i++) {
-    const p = el("span", { class: "blossom" }, glyphs[(Math.random() * glyphs.length) | 0]);
-    p.style.left = Math.random() * 100 + "vw";
-    p.style.animationDelay = Math.random() * 0.5 + "s";
-    p.style.animationDuration = 2.4 + Math.random() * 1.8 + "s";
-    p.style.fontSize = 0.7 + Math.random() * 1.1 + "rem";
-    p.style.setProperty("--drift", (Math.random() * 2 - 1) * 140 + "px");
-    layer.appendChild(p);
-  }
-  setTimeout(() => layer.remove(), 4800);
-}
+import { $, toast } from "./dom.js";
+import { blossomBurst } from "./garden.js";
 
 const KONAMI = ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowLeft", "ArrowRight",
   "ArrowLeft", "ArrowRight", "b", "a"];
@@ -26,8 +9,8 @@ const KONAMI = ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowLeft", "Ar
 export function initEasterEggs() {
   try {
     console.log("%c🌱 Chive %c— ar·chive everything, snip the fluff.",
-      "font-weight:bold;color:#84c95c", "color:#9a8");
-    console.log("%cpsst — try the Konami code: ↑ ↑ ↓ ↓ ← → ← → b a", "color:#c9a8e0;font-style:italic");
+      "font-weight:bold;color:#4a9c2b", "color:#75897a");
+    console.log("%cpsst — try the Konami code: ↑ ↑ ↓ ↓ ← → ← → b a", "color:#b57fec;font-style:italic");
   } catch (e) { /* no console */ }
 
   let progress = 0;

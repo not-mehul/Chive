@@ -28,6 +28,7 @@ export function svgEl(inner, size = 14) {
 
 export const ICONS = {
   check: `<path d="m5 12 5 5L20 7"/>`,
+  plus: `<path d="M12 5v14M5 12h14"/>`,
   pause: `<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>`,
   play: `<polygon points="6 4 20 12 6 20 6 4"/>`,
   stop: `<rect x="6" y="6" width="12" height="12"/>`,

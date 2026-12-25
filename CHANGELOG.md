@@ -3,6 +3,17 @@
 All notable changes to Chive are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] — 2026-12-25
+
+### Changed
+- A new look, light and dark: one pair of typefaces, one set of shapes, and
+  colours that each mean one thing. Green is go and growing, purple is saved,
+  amber needs you, red failed.
+- The queue bar has a chive patch: every download is a stem that grows as it
+  downloads and flowers once it is saved.
+- What Chive saves, its quality and *Fetch* are in one place at the top, and
+  the page uses more of a wide window.
+
 ## [1.5.0] — 2026-12-25
 
 ### Added

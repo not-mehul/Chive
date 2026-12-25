@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0f0d0b" />
+  <meta name="theme-color" content="#0f1a13" />
   <title>Chive — ar·chive everything</title>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <script>
@@ -16,7 +16,7 @@
         if (mode === "light") {
           document.documentElement.setAttribute("data-theme", "light");
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute("content", "#efe6d8");
+          if (meta) meta.setAttribute("content", "#ffffff");
         }
       } catch (e) {}
     })();
@@ -25,19 +25,17 @@
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <div class="glow-layer" aria-hidden="true">
-    <div class="glow glow-1"></div>
-    <div class="glow glow-2"></div>
-    <div class="glow glow-3"></div>
-  </div>
+  <!-- the chive flower, used wherever something has bloomed -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="pom" viewBox="-12 -12 24 24"><circle r="5.5" fill="currentColor"/><circle r="7.5" fill="none" stroke="currentColor" stroke-width="7" stroke-dasharray="2.1 1.266"/></symbol></svg>
 
   <main class="page">
     <header class="masthead">
       <div class="masthead-top">
-        <div class="brand-block">
-          <h1 class="brand" id="brand" title="ar·chive — everything worth keeping">Chive<span class="brand-sprig" id="brand-sprig" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none"><path d="M12 23 C 12 16 9.5 12 12 6" stroke="var(--chive)" stroke-width="2" stroke-linecap="round"/><path d="M12 23 C 12 17.5 15.5 14.5 18 10.5" stroke="var(--chive)" stroke-width="2" stroke-linecap="round"/><circle class="bud" cx="12" cy="5" r="2.4" fill="var(--blossom)"/><circle class="bud" cx="18.4" cy="9.6" r="1.8" fill="var(--blossom)"/></svg></span></h1>
-          <p class="brand-tag">Snip the fluff — <em>keep the good stuff.</em></p>
-        </div>
+        <h1 class="brand" id="brand" title="ar·chive — everything worth keeping"><svg class="brand-sprig" viewBox="0 0 28 36" aria-hidden="true"><path d="M12 35C12 25 9 20 10 12M15 35C15 28 18 24 20 19"/><use href="#pom" x="1" y="0" width="18" height="18"/><use href="#pom" x="14" y="10" width="13" height="13"/></svg>Chive</h1>
+        <nav class="view-tabs" role="tablist" aria-label="Views">
+          <button type="button" role="tab" id="tab-archive" data-view="archive" aria-selected="true" aria-controls="view-archive" class="active">Archive</button>
+          <button type="button" role="tab" id="tab-library" data-view="library" aria-selected="false" aria-controls="view-library" tabindex="-1">Library <span class="tab-count mono" id="library-count"></span></button>
+        </nav>
         <div class="masthead-right">
           <span class="conn-pill" id="conn-pill" data-state="connecting" title="Live connection to the bridge">
             <span class="conn-dot"></span><span class="conn-label">connecting…</span>
@@ -48,22 +46,17 @@
           <button
             type="button"
             id="theme-toggle"
-            class="theme-toggle"
+            class="icon-btn theme-toggle"
             role="switch"
             aria-checked="false"
-            aria-label="Switch to Dawn (light) theme"
-            title="Toggle theme"
+            aria-label="Switch to the light theme"
+            title="Light or dark"
           >
             <svg class="theme-ic theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg>
             <svg class="theme-ic theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg>
-            <span class="theme-knob" aria-hidden="true"></span>
           </button>
         </div>
       </div>
-      <nav class="view-tabs" role="tablist" aria-label="Views">
-        <button type="button" role="tab" id="tab-archive" data-view="archive" aria-selected="true" aria-controls="view-archive" class="active">Archive</button>
-        <button type="button" role="tab" id="tab-library" data-view="library" aria-selected="false" aria-controls="view-library" tabindex="-1">Library <span class="tab-count mono" id="library-count"></span></button>
-      </nav>
       <div class="disk-banner" id="disk-banner" hidden></div>
       <div class="disk-banner" id="tools-banner" role="alert" hidden></div>
       <div class="disk-banner state-banner" id="state-banner" role="alert" hidden>
@@ -75,9 +68,9 @@
     <div id="view-archive" role="tabpanel" aria-labelledby="tab-archive">
 
     <section class="section" aria-labelledby="src-title">
-      <div class="section-head">
-        <span class="marker">Source.</span>
-        <h2 id="src-title" class="section-title">Channel or playlist</h2>
+      <div class="hero">
+      <div class="hero-head">
+        <h2 id="src-title" class="hero-title">Save a channel or playlist</h2>
         <div class="mode-seg" role="radiogroup" aria-label="What to archive" id="mode-seg">
           <button type="button" role="radio" data-mode="youtube" class="active" aria-checked="true">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m10 9 5 3-5 3z" fill="currentColor" stroke="none"/></svg>
@@ -96,6 +89,7 @@
             Any site
           </button>
         </div>
+        <svg class="hero-art" viewBox="0 -14 236 150" aria-hidden="true"><path d="M18 150Q18 105 14 60M48 150Q48 86 56 22M82 150Q82 114 78 78M112 150Q112 95 108 40M142 150Q142 82 150 14M176 150Q176 108 170 66M204 150Q204 93 212 36"/><use href="#pom" x="-1" y="45" width="30" height="30"/><use href="#pom" x="32" y="-2" width="48" height="48"/><use href="#pom" x="64" y="64" width="28" height="28"/><use href="#pom" x="88" y="20" width="40" height="40"/><use href="#pom" x="123" y="-13" width="54" height="54"/><use href="#pom" x="154" y="50" width="32" height="32"/><use href="#pom" x="191" y="15" width="42" height="42"/></svg>
       </div>
       <form id="scrape-form" class="source-row" autocomplete="off">
         <input
@@ -118,18 +112,6 @@
           Fetch
         </button>
       </form>
-      <div class="channel-results" id="channel-results" hidden></div>
-      <div class="follow-strip" id="follow-strip">
-        <div class="follow-head">
-          <span class="label">Following</span>
-          <span class="follow-actions">
-            <button type="button" class="btn btn-ghost btn-mini" id="sync-all" title="Queue what is new in everything you follow here">Check for new</button>
-            <label class="btn btn-ghost btn-mini file-btn podcast-only" title="Follow every show in an OPML file">Import OPML<input type="file" id="opml-file" accept=".opml,.xml,text/xml,text/x-opml" hidden /></label>
-            <a class="btn btn-ghost btn-mini podcast-only" id="opml-export" href="/api/podcast/opml" download="chive-podcasts.opml">Export OPML</a>
-          </span>
-        </div>
-        <div class="follow-list" id="follow-list"></div>
-      </div>
       <div class="source-options youtube-only">
         <label class="check" for="ignore-shorts">
           <input type="checkbox" id="ignore-shorts" checked />
@@ -145,6 +127,19 @@
         Paste a channel/playlist URL or an <span class="mono">@handle</span>, or
         type a name to search. Click a thumbnail to queue it instantly.
       </p>
+      </div>
+      <div class="channel-results" id="channel-results" hidden></div>
+      <div class="follow-strip" id="follow-strip">
+        <div class="follow-head">
+          <span class="label">Following</span>
+          <span class="follow-actions">
+            <button type="button" class="btn btn-ghost btn-mini" id="sync-all" title="Queue what is new in everything you follow here">Check for new</button>
+            <label class="btn btn-ghost btn-mini file-btn podcast-only" title="Follow every show in an OPML file">Import OPML<input type="file" id="opml-file" accept=".opml,.xml,text/xml,text/x-opml" hidden /></label>
+            <a class="btn btn-ghost btn-mini podcast-only" id="opml-export" href="/api/podcast/opml" download="chive-podcasts.opml">Export OPML</a>
+          </span>
+        </div>
+        <div class="follow-list" id="follow-list"></div>
+      </div>
     </section>
 
     <section class="section channel-meta" id="channel-meta" hidden>
@@ -195,7 +190,7 @@
       <div class="advanced-filters youtube-only" id="advanced-filters" hidden>
         <div class="filter-grid">
           <div class="filter-field">
-            <span class="label">Length · minutes</span>
+            <span class="label">Length in minutes</span>
             <div class="range-pair">
               <input id="f-dur-min" type="number" aria-label="Shortest length, in minutes" min="0" step="any" placeholder="min" />
               <span class="range-dash">–</span>
@@ -248,11 +243,7 @@
 
     <section class="section queue-section" aria-labelledby="q-title">
       <div class="section-head">
-        <span class="marker">Queue.</span>
-        <h2 id="q-title" class="section-title" tabindex="-1">
-          <span id="q-count">0</span>
-          <span class="muted-inline" id="q-meta">items</span>
-        </h2>
+        <h2 id="q-title" class="section-title" tabindex="-1">Queue <span class="count"><span id="q-count">0</span> <span id="q-meta">items</span></span></h2>
         <div class="queue-controls">
           <button class="btn btn-primary" id="q-start" type="button">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
@@ -290,9 +281,10 @@
       </div>
       <p class="sr-only" id="q-said" role="status"></p>
       <div class="queue-list" id="queue-list">
-        <p class="muted queue-empty" id="queue-empty">
-          Nothing queued. Click a thumbnail above to queue it.
-        </p>
+        <div class="queue-empty" id="queue-empty">
+          <svg viewBox="0 0 120 74" aria-hidden="true"><path d="M36 74Q36 52 30 40M60 74Q60 44 62 22M84 74Q84 56 91 46"/><use href="#pom" x="19" y="21" width="22" height="22"/><use href="#pom" x="46" y="0" width="32" height="32"/><use href="#pom" x="82" y="29" width="18" height="18"/></svg>
+          <p id="queue-empty-line">Nothing queued. Click a thumbnail above to queue it.</p>
+        </div>
       </div>
     </section>
 
@@ -301,8 +293,7 @@
     <div id="view-library" role="tabpanel" aria-labelledby="tab-library" hidden>
       <section class="section library-section" aria-labelledby="lib-title">
         <div class="section-head">
-          <span class="marker">Library.</span>
-          <h2 id="lib-title" class="section-title"><span id="lib-total">0</span> <span class="muted-inline" id="lib-meta">files</span></h2>
+          <h2 id="lib-title" class="section-title">Library <span class="count"><span id="lib-total">0</span> <span id="lib-meta">files</span></span></h2>
           <span class="lib-size mono" id="lib-size"></span>
         </div>
         <div class="lib-group" id="lib-group" hidden>
@@ -353,20 +344,21 @@
       </p>
       <p class="footer-meta">
         <span class="brand-mini">Chive</span>
-        <span class="mono" id="app-version">v1.5.0</span>
-        · ar·chive everything, snip the fluff.
+        <span class="mono" id="app-version">v1.6.0</span>
+        · Snip the fluff, keep the good stuff.
       </p>
     </footer>
   </main>
 
   <!-- ===== The queue, always in view ===== -->
   <section class="queue-bar" id="queue-bar" aria-label="Queue status">
-    <div class="qb-progress" id="qb-progress" role="progressbar" aria-label="Queue progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar"></div></div>
     <div class="queue-bar-in">
+      <div class="patch" id="patch" aria-hidden="true"></div>
       <p class="qb-text" id="qb-status" role="status"><strong id="qb-head">Nothing queued</strong> <span id="qb-detail"></span></p>
       <span class="qb-rate mono" id="qb-rate"></span>
-      <button type="button" class="btn btn-ghost btn-compact" id="qb-show" aria-label="Show queue"><span class="qb-wide">Show</span> queue</button>
+      <button type="button" class="btn btn-ghost btn-compact" id="qb-show" aria-label="Show queue"><span class="qb-wide">Show</span><span>queue</span></button>
       <button type="button" class="btn btn-primary btn-compact" id="qb-go" hidden>Start</button>
+    <div class="qb-progress" id="qb-progress" role="progressbar" aria-label="Queue progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar"></div></div>
     </div>
   </section>
 
@@ -406,7 +398,7 @@
               </div>
             </div>
             <div class="panel">
-              <p class="label">Quality · format preset</p>
+              <p class="label">Quality</p>
               <div class="seg" role="radiogroup" aria-label="Quality preset" id="quality-seg"></div>
               <p class="hint" id="quality-hint">
                 1080p MP4 is the default — a balance of fidelity and disk.
@@ -414,7 +406,7 @@
               </p>
             </div>
             <div class="panel">
-              <p class="label">Parallel downloads &amp; archive</p>
+              <p class="label">Downloading</p>
               <div class="field-row">
                 <label for="concurrency-input" class="field-label">Downloads at once</label>
                 <input id="concurrency-input" type="number" min="1" max="4" step="1" value="1" />
@@ -431,7 +423,7 @@
               </p>
             </div>
             <div class="panel">
-              <p class="label">When &amp; how fast</p>
+              <p class="label">When and how fast</p>
               <label class="check" for="hours-limited">
                 <input type="checkbox" id="hours-limited" />
                 <span class="box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg></span>
@@ -462,7 +454,7 @@
           </div>
           <div class="settings-group" role="tabpanel" id="set-sponsorblock" aria-labelledby="set-tab-sponsorblock" hidden>
             <div class="panel">
-              <p class="label">SponsorBlock · segments</p>
+              <p class="label">Segments</p>
               <div class="check-grid" id="sb-grid"></div>
               <div class="seg sb-mode-seg" role="radiogroup" aria-label="SponsorBlock action" id="sb-mode-seg">
                 <button type="button" role="radio" data-mode="remove" class="active">Remove</button>
@@ -533,7 +525,7 @@
           </div>
           <div class="settings-group" role="tabpanel" id="set-audio" aria-labelledby="set-tab-audio" hidden>
             <div class="panel">
-              <p class="label">Music · format</p>
+              <p class="label">Music format</p>
               <div class="seg" role="radiogroup" aria-label="Music format" id="music-format-seg"></div>
               <p class="hint" id="music-format-hint"></p>
               <label class="check" for="music-keep-full">
@@ -548,7 +540,7 @@
               </p>
             </div>
             <div class="panel">
-              <p class="label">Following · auto-check</p>
+              <p class="label">Checking for new</p>
               <div class="field-row">
                 <label for="sync-hours" class="field-label">Check for new</label>
                 <select id="sync-hours"></select>
@@ -561,7 +553,7 @@
           </div>
           <div class="settings-group" role="tabpanel" id="set-signin" aria-labelledby="set-tab-signin" hidden>
             <div class="panel">
-              <p class="label">Cookies · sign-in for YouTube</p>
+              <p class="label">Sign in to YouTube with cookies</p>
               <div class="field-row">
                 <label for="cookies-browser" class="field-label">Read from browser</label>
                 <select id="cookies-browser">
@@ -603,7 +595,7 @@
                 <span class="spacer"></span>
                 <span class="engine-tool mono" id="disk-readout"></span>
               </div>
-              <p class="hint" id="ytdlp-note" hidden style="color: var(--notice-fg);"></p>
+              <p class="hint is-notice" id="ytdlp-note" hidden></p>
             </div>
           </div>
         </div>
