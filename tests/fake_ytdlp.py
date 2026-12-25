@@ -1,7 +1,7 @@
 """A scripted stand-in for yt-dlp, for download-lifecycle tests.
 
     fake_ytdlp.py ok <outfile>   progress lines, writes <outfile>, prints its path, exit 0
-    fake_ytdlp.py fail           an ERROR line, exit 1
+    fake_ytdlp.py fail [text]    an ERROR line, exit 1
     fake_ytdlp.py archived       the archive-skip line, exit 0
     fake_ytdlp.py hang           a progress line, then sleeps until killed
     fake_ytdlp.py tracks <dir>   writes two album tracks, reports them as [YTFILE] lines
@@ -32,7 +32,7 @@ def main() -> int:
         say("filepath:" + out)
         return 0
     if mode == "fail":
-        say("ERROR: [youtube] v: Video unavailable")
+        say("ERROR: " + (sys.argv[2] if len(sys.argv) > 2 else "[youtube] v: Video unavailable"))
         return 1
     if mode == "archived":
         say("[download] v: v has already been recorded in the archive")

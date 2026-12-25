@@ -107,6 +107,17 @@ class SettingsTests(unittest.TestCase):
             s.update({"embed_metadata": False, "concurrency": "lots"})
         self.assertEqual(s.concurrency, 1)
 
+    def test_schedule_values(self):
+        s = Settings()
+        s.update({"hours_from": "09:30", "speed_limit": "2.5"})
+        self.assertEqual((s.hours_from, s.speed_limit), ("09:30", 2.5))
+        for bad in ({"hours_from": "24:00"}, {"hours_to": "7"}, {"hours_to": None}, {"speed_limit": -1},
+                    {"speed_limit": "nan"}, {"speed_limit": "fast"}):
+            with self.assertRaises(ValueError):
+                s.update(bad)
+        s.update({"speed_limit": ""})
+        self.assertEqual(s.speed_limit, 0)
+
     def test_string_booleans(self):
         s = Settings()
         s.update({"use_archive": "false", "subtitles": "true"})

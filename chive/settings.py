@@ -6,6 +6,7 @@ validates values from both the API and the state file.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
@@ -92,6 +93,22 @@ def _sync_hours(v: Any) -> int:
     return n
 
 
+def _clock(v: Any) -> str:
+    if not isinstance(v, str) or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
+        raise ValueError("expected a time such as 23:00")
+    return v
+
+
+def _speed_limit(v: Any) -> float:
+    try:
+        n = float(v or 0)
+    except (TypeError, ValueError):
+        n = -1
+    if not 0 <= n <= 10_000:        # also refuses NaN
+        raise ValueError("expected a number of MB per second (0 for no limit)")
+    return round(n, 2)
+
+
 def _follows(v: Any) -> list[dict[str, Any]]:
     """Followed podcasts: [{feed_url, name, artwork, since}] — deduped by feed."""
     if not isinstance(v, list):
@@ -160,6 +177,11 @@ _RULES: dict[str, Callable[[Any], Any]] = {
     "podcast_follows": _follows,
     "podcast_last_sync": lambda v: float(v),
     "channel_follows": _channel_follows,
+    "auto_retry": _bool,
+    "speed_limit": _speed_limit,
+    "hours_limited": _bool,
+    "hours_from": _clock,
+    "hours_to": _clock,
 }
 
 # Settings the API may change directly. History is appended by scrapes and
@@ -191,6 +213,11 @@ class Settings:
     podcast_follows: list[dict[str, Any]] = field(default_factory=list)
     podcast_last_sync: float = 0.0     # epoch seconds of the last auto-check
     channel_follows: list[dict[str, Any]] = field(default_factory=list)
+    auto_retry: bool = True            # try again later after a network error
+    speed_limit: float = 0.0           # MB/s for each download (0 = none)
+    hours_limited: bool = False        # only start downloads between these times
+    hours_from: str = "23:00"
+    hours_to: str = "07:00"
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Settings:

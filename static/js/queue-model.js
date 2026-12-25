@@ -1,6 +1,8 @@
 // The queue as data: applying server events and deriving stats. Pure — no
 // DOM — so the event logic is unit-tested under Node.
 
+import { fmtTime } from "./format.js";
+
 const ACTIVE = new Set(["pending", "downloading", "paused"]);
 const FINISHED = new Set(["completed", "failed", "cancelled"]);
 
@@ -45,10 +47,10 @@ export function applyQueueEvent(queue, payload) {
     }
     case "restored": {      // an undo: back where they were
       const items = new Map([...queue, ...(payload.items || [])].map((it) => [it.id, it]));
-      const place = new Map((payload.order || []).map((id, ix) => [id, ix]));
-      const at = (it) => (place.has(it.id) ? place.get(it.id) : Infinity);
-      return { queue: Array.from(items.values()).sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b))), redraw: "all" };
+      return { queue: inOrder(Array.from(items.values()), payload.order), redraw: "all" };
     }
+    case "order":           // moved
+      return { queue: inOrder(queue, payload.order), redraw: "all" };
     case "cleared": {
       const ids = payload.ids || queue.filter((x) => FINISHED.has(x.status)).map((x) => x.id);
       const gone = new Set(ids);
@@ -57,6 +59,32 @@ export function applyQueueEvent(queue, payload) {
     default:
       return { queue, redraw: null };
   }
+}
+
+/** `items` as `order` (their ids) has them; any it doesn't know go last. */
+function inOrder(items, order) {
+  const place = new Map((order || []).map((id, ix) => [id, ix]));
+  const at = (it) => (place.has(it.id) ? place.get(it.id) : Infinity);
+  return items.slice().sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b)));
+}
+
+export const isWaiting = (it) => it.status === "pending" || it.status === "paused";
+
+/** Where an item goes when it moves one place `by` -1 or 1 among those that
+ *  wait: the id to put it before, null for the end, undefined if it can't. */
+export function stepTarget(queue, id, by) {
+  const waiting = queue.filter(isWaiting);
+  const next = waiting[waiting.findIndex((it) => it.id === id) + by];
+  if (!next || next.id === id) return undefined;
+  if (by < 0) return next.id;
+  const after = queue[queue.indexOf(next) + 1];
+  return after ? after.id : null;
+}
+
+/** When an item is tried again after a network error; 0 if it isn't. */
+export function retryAt(it, now = Date.now() / 1000) {
+  const at = it.status === "pending" && it.extra && it.extra.retry && it.extra.retry.at;
+  return at > now ? at : 0;
 }
 
 /** Keys of the items currently in the queue (pending, downloading or paused). */
@@ -80,7 +108,7 @@ export function itemKey(v) {
 /** Headline numbers for the stats bar. */
 export function queueStats(queue) {
   let speed = 0, archived = 0, remainingBytes = 0, measurable = false;
-  let active = 0, waiting = 0, paused = 0, done = 0, failed = 0, cancelled = 0, partial = 0;
+  let active = 0, waiting = 0, paused = 0, done = 0, failed = 0, cancelled = 0, partial = 0, delayed = 0, nextTry = 0;
   for (const it of queue) {
     if (it.status === "downloading") {
       active++;
@@ -94,6 +122,8 @@ export function queueStats(queue) {
     } else if (it.status === "pending" || it.status === "paused") {
       if (it.status === "paused") paused++;
       else waiting++;
+      const at = retryAt(it);
+      if (at) { delayed++; nextTry = nextTry ? Math.min(nextTry, at) : at; }
       partial += (it.progress || 0) / 100;
     } else if (it.status === "completed") {
       done++;
@@ -107,19 +137,28 @@ export function queueStats(queue) {
   const over = done + failed + cancelled;
   return {
     remaining: active + waiting + paused, active, waiting, paused, done, failed, cancelled, speed, archived,
+    delayed, nextTry,
     percent: queue.length ? Math.round((100 * (over + partial)) / queue.length) : 0,
     eta: measurable && speed > 0 ? remainingBytes / speed : null,
   };
 }
 
 /** What the queue bar says about `queueStats`, and the one thing its button
- *  does: "start", "hold", "resume", "retry" or null. */
-export function queueSummary(s, running) {
+ *  does: "start", "now", "hold", "resume", "retry" or null. `opensAt` is when
+ *  the hours for downloading begin, if they haven't. */
+export function queueSummary(s, running, opensAt = null) {
   const list = (...parts) => parts.filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(" · ");
   const rest = [[s.paused, "paused"], [s.failed, "failed"]];
   if (s.active) {
     return { head: running ? `Downloading ${s.active}` : `Stopping after ${s.active === 1 ? "this download" : `these ${s.active}`}`,
-      detail: list([s.waiting, "waiting"], ...rest), action: running ? "hold" : "start" };
+      detail: list([s.waiting, running && opensAt ? `waiting until ${fmtTime(opensAt)}` : "waiting"], ...rest),
+      action: running ? "hold" : "start" };
+  }
+  if (s.waiting && running && opensAt) {
+    return { head: `Waiting until ${fmtTime(opensAt)}`, detail: list([s.waiting, "waiting"], ...rest), action: "now" };
+  }
+  if (s.waiting && running && s.delayed === s.waiting) {
+    return { head: `Trying again at ${fmtTime(s.nextTry)}`, detail: list([s.waiting, "waiting"], ...rest), action: "hold" };
   }
   if (s.waiting) {
     return { head: running ? "Starting…" : "Queue stopped", detail: list([s.waiting, "waiting"], ...rest),
@@ -136,7 +175,7 @@ export function queueSummary(s, running) {
 /** The status wording on a queue row. */
 export function statusText(it) {
   switch (it.status) {
-    case "pending": return "Queued";
+    case "pending": return retryAt(it) ? `Trying again at ${fmtTime(retryAt(it))} · ${it.message || ""}` : "Queued";
     case "downloading": return it.message || "Downloading";
     case "paused": return "Paused";
     case "completed": return it.message && it.message !== "Saved" ? `Completed · ${it.message}` : "Completed";

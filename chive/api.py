@@ -389,7 +389,7 @@ def create_app(manager: QueueManager,
 
     @app.get("/api/queue")
     def api_queue():
-        return jsonify({"items": manager.snapshot(), "running": manager.is_running(),
+        return jsonify({"items": manager.snapshot(), **manager.state(),
                         "download_dir": str(manager.download_dir)})
 
     @app.post("/api/queue/add")
@@ -424,15 +424,41 @@ def create_app(manager: QueueManager,
             return _error("id is required", 400)
         return jsonify({"ok": bool(action(item_id))})
 
+    def _ids():
+        """The items a request is about: one (`id`) or several (`ids`)."""
+        ids = _body().get("ids", [_body().get("id")])
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
+            raise ValueError("id, or a list of ids, is required")
+        return ids
+
     @app.post("/api/queue/remove")
     def api_queue_remove():
-        """One item (`id`) or several (`ids`); `undo` brings them back."""
-        data = _body()
-        ids = data.get("ids", [data.get("id")])
-        if not isinstance(ids, list) or not ids or not all(isinstance(i, str) and i for i in ids):
-            return _error("id, or a list of ids, is required", 400)
-        removed, undo = manager.remove_many(ids)
+        """`undo` brings them back."""
+        try:
+            removed, undo = manager.remove_many(_ids())
+        except ValueError as exc:
+            return _error(str(exc), 400)
         return jsonify({"ok": removed > 0, "removed": removed, "undo": undo})
+
+    @app.post("/api/queue/options")
+    def api_queue_options():
+        """Quality, SponsorBlock and subtitles for these items only."""
+        try:
+            return jsonify({"changed": manager.set_options(_ids(), _body())})
+        except (ValueError, TypeError) as exc:
+            return _error(str(exc), 400)
+
+    @app.post("/api/queue/move")
+    def api_queue_move():
+        """To before another item (`before`), to the end (null), or up next (`next`)."""
+        before = _body().get("before")
+        if before is not None and not isinstance(before, str):
+            return _error("before must be an id", 400)
+        try:
+            moved = manager.move(_ids(), before, up_next=_body().get("next") is True)
+        except ValueError as exc:
+            return _error(str(exc), 400)
+        return jsonify({"moved": moved, "order": manager.order()})
 
     @app.post("/api/queue/undo")
     def api_queue_undo():
@@ -476,13 +502,13 @@ def create_app(manager: QueueManager,
 
     @app.post("/api/queue/start")
     def api_queue_start():
-        manager.start()
-        return jsonify({"running": True})
+        manager.start(now=_body().get("now") is True)
+        return jsonify(manager.state())
 
     @app.post("/api/queue/pause")
     def api_queue_pause():
         manager.pause()
-        return jsonify({"running": False})
+        return jsonify(manager.state())
 
     @app.post("/api/queue/reveal")
     def api_queue_reveal():
@@ -552,8 +578,7 @@ def create_app(manager: QueueManager,
             # starts never runs this, so nothing would unregister its listener.
             listener = manager.listen()
             try:
-                snapshot = {"type": "snapshot", "items": manager.snapshot(),
-                            "running": manager.is_running()}
+                snapshot = {"type": "snapshot", "items": manager.snapshot(), **manager.state()}
                 yield f"data: {json.dumps(snapshot, default=str)}\n\n".encode()
                 while True:
                     try:

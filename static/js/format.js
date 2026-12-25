@@ -43,6 +43,11 @@ export function fmtClock(seconds) {
   return `${s}s`;
 }
 
+/** Epoch seconds → the time of day, as this computer writes it. */
+export function fmtTime(epoch) {
+  return new Date(epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
 /** A filesystem-friendly name for a downloaded log. */
 export function safeFileName(title, fallback = "log") {
   return (title || fallback).replace(/[^\w.-]+/g, "_").slice(0, 60) || fallback;

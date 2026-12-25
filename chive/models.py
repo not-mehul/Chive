@@ -43,7 +43,8 @@ class QueueItem:
     started_at: float | None = None
     finished_at: float | None = None
     # Source-specific data: "tags" (written by the tagger), "music_mode"
-    # (album | track), "files" (finished files reported by the runner), …
+    # (album | track), "files" (finished files reported by the runner),
+    # "subtitles" (this item's own choice), "retry" ({count, at}), …
     extra: dict[str, Any] = field(default_factory=dict)
 
     def reset_transfer(self) -> None:
@@ -51,6 +52,12 @@ class QueueItem:
         self.speed = None
         self.eta = None
         self.speed_bps = None
+
+    def retry_at(self) -> float:
+        """When to try again after a network error; 0 if not waiting for that."""
+        retry = self.extra.get("retry")
+        at = retry.get("at") if isinstance(retry, dict) else None
+        return at if self.status == "pending" and isinstance(at, (int, float)) else 0
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any], default_quality: str) -> QueueItem:

@@ -160,7 +160,7 @@ const tests = {
     await page.keyboard.press("Enter");
     await emit({ type: "queued", items: ["a", "b", "c"].map((id) => queued(id, "pending")) });
     assert.equal(await focused(), "b:button");
-    await page.locator('.qitem[data-id="q-b"] button').first().focus();      // Pause
+    await page.locator('.qitem[data-id="q-b"] button[data-action="pause"]').focus();
     await emit({ type: "update", item: queued("b", "paused") });
     assert.equal(await focused(), "q-b:resume");
     await emit({ type: "queued", items: [queued("d", "pending")] });
@@ -459,6 +459,101 @@ const tests = {
     await page.waitForSelector(".video-card");
     await page.click("#follow-btn");
     await page.waitForSelector(".follow-chip", { state: "detached" });
+  },
+
+  async "queue rows can be dragged, moved with the keyboard, and put next"({ page, on, emit, requests, focused, text }) {
+    let order = ["q-a", "q-b", "q-c", "q-d"];
+    await on("/api/queue/move", ({ ids, before, next }) => {
+      const rest = order.filter((i) => !ids.includes(i));
+      const at = next ? 0 : before === null ? rest.length : rest.indexOf(before);
+      order = [...rest.slice(0, at), ...order.filter((i) => ids.includes(i)), ...rest.slice(at)];
+      return { moved: ids.length, order };
+    });
+    await emit({ type: "snapshot", running: false, items: ["a", "b", "c", "d"].map((i) => queued(i, "pending")) });
+    const shown = () => page.locator("#queue-list .qitem").evaluateAll((rows) => rows.map((r) => r.dataset.id.slice(2)).join(""));
+    const grip = (id) => page.locator(`.qitem[data-id="q-${id}"] [data-action="move"]`);
+    await grip("a").scrollIntoViewIfNeeded();
+    const from = await grip("a").boundingBox();
+    const to = await page.locator('.qitem[data-id="q-c"]').boundingBox();
+    await page.mouse.move(from.x + 5, from.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 5, to.y + to.height - 8, { steps: 6 });
+    assert.equal(await page.locator(".drop-before").getAttribute("data-id"), "q-d");
+    await page.mouse.up();
+    await until(async () => (await shown()) === "bcad", "the dragged row to land");
+    assert.equal(await page.locator(".dragging, .drop-before, .drop-after").count(), 0);
+    assert.deepEqual(requests.at(-1), { path: "/api/queue/move", ids: ["q-a"], before: "q-d" });
+
+    await grip("d").focus();
+    await page.keyboard.press("ArrowUp");       // twice, faster than the answers
+    await page.keyboard.press("ArrowUp");
+    await until(async () => (await shown()) === "bdca", "the row to go up two places");
+    assert.equal(await focused(), "q-d:move");
+    assert.equal(await text("#q-said"), "Now 2 of 4 waiting.");
+    await page.click('.qitem[data-id="q-a"] [data-action="next"]');
+    await until(async () => (await shown()) === "abdc", "the row to go first");
+    // A click on the handle is not a move, and Escape gives up a drag.
+    const before = requests.length;
+    await grip("b").click();
+    await page.mouse.down();
+    await page.mouse.move(from.x + 5, 100, { steps: 3 });
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    assert.equal(requests.length, before);
+  },
+
+  async "one item, or several, can be given their own options"({ page, on, emit, requests, focused }) {
+    await on("/api/queue/options", ({ ids }) => ({ changed: ids.length }));
+    const a = queued("a", "pending", { sponsorblock: ["sponsor"], sponsorblock_mode: "remove" });
+    const b = queued("b", "failed", { quality: "4k", sponsorblock: [] });
+    await emit({ type: "snapshot", running: false, items: [a, b, queued("c", "completed"), queued("p", "pending", { source: "podcast" })] });
+    assert.equal(await page.locator('[data-action="options"]').count(), 2, "not when done, nor for podcasts");
+    await page.click('.qitem[data-id="q-a"] [data-action="options"]');
+    assert.equal(await page.inputValue("#opt-quality"), "1080p");
+    assert.ok(await page.locator("#opt-sb-sponsor").isChecked());
+    await page.selectOption("#opt-quality", "720p");
+    await page.selectOption("#opt-subs", "on");
+    await page.selectOption("#opt-sb", "off");
+    assert.ok(await page.locator("#opt-sb-list").isHidden());
+    await page.click('#options-form [type="submit"]');
+    await page.waitForSelector("#options-modal", { state: "hidden" });
+    assert.deepEqual(requests.at(-1), { path: "/api/queue/options", ids: ["q-a"], quality: "720p", subtitles: true, sponsorblock: [] });
+    await emit({ type: "update", item: { ...a, quality: "720p", sponsorblock: [], extra: { subtitles: true } } });
+    assert.match(await page.locator('.qitem[data-id="q-a"]').innerText(), /720p[\s\S]*Subtitles/i);
+    assert.equal(await focused(), "q-a:options", "back where you were, though the row was rebuilt");
+
+    // Several that differ: what you don't touch stays as it is.
+    await page.click('label[for="q-all"]');
+    await page.click("#q-options-picked");
+    assert.equal(await page.inputValue("#opt-quality"), "");
+    await page.selectOption("#opt-subs", "off");
+    await page.click('#options-form [type="submit"]');
+    await page.waitForSelector("#options-modal", { state: "hidden" });
+    assert.deepEqual(requests.at(-1), { path: "/api/queue/options", ids: ["q-a", "q-b"], subtitles: false, sponsorblock: [] });
+  },
+
+  async "waiting for the download hours is said, and can be skipped"({ page, on, emit, requests, text }) {
+    await on("/api/queue/start", () => ({ running: true }));
+    await on("/api/settings", () => ({}));
+    const opens = Date.now() / 1000 + 3600;
+    await emit({ type: "snapshot", running: true, opens_at: opens, items: [queued("a", "pending")] });
+    assert.match(await text("#qb-head"), /^Waiting until/);
+    assert.match(await text("#q-note"), /^Downloads start at/);
+    await page.click('#qb-go:has-text("Download now")');
+    assert.deepEqual(requests.at(-1), { path: "/api/queue/start", now: true });
+    await emit({ type: "state", running: true, opens_at: null });
+    assert.equal(await text("#qb-head"), "Starting…");
+    assert.ok(await page.locator("#q-note").isHidden());
+    // Tried again later: said on the row, with a way to do it now.
+    await emit({ type: "update", item: queued("a", "pending", { message: "No connection", extra: { retry: { count: 1, at: opens } } }) });
+    assert.match(await text('.qitem[data-id="q-a"] .status-verb'), /^Trying again at .* No connection/);
+    await page.locator('.qitem[data-id="q-a"] [data-action="retry"][title="Try now"]').waitFor();
+
+    await page.click("#settings-btn");
+    await page.fill("#hours-from", "22:30");
+    await page.click('label[for="hours-limited"]');
+    await until(() => requests.some((r) => r.hours_limited), "the hours to be saved");
+    assert.deepEqual(requests.at(-1), { path: "/api/settings", hours_limited: true, hours_from: "22:30", hours_to: "07:00" });
   },
 };
 

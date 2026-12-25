@@ -91,6 +91,20 @@ class ParseLineTests(unittest.TestCase):
         self.assertEqual(progress.summary(it), "[progress]  42.0% of 1.0 MiB at 1.0 MiB/s eta 00:01")
 
 
+class NetworkErrorTests(unittest.TestCase):
+    def test_which_errors_may_pass_by_themselves(self):
+        for text, kind in (
+                ("[youtube] v: Unable to download API page: The read operation timed out", progress.NETWORK),
+                ("unable to download video data: HTTP Error 503: Service Unavailable", progress.NETWORK),
+                ("[generic] Unable to download webpage: [Errno 111] Connection refused", progress.NETWORK),
+                ("[Errno 11001] getaddrinfo failed", progress.NETWORK),
+                ("[youtube] v: Video unavailable", progress.ERROR),
+                ("unable to download video data: HTTP Error 404: Not Found", progress.ERROR),
+                ("unable to download video data: HTTP Error 403: Forbidden", progress.ERROR),
+                ("[youtube] v: Sign in to confirm you're not a bot", progress.ERROR)):
+            self.assertEqual(progress.apply_line(make_item(), "ERROR: " + text), kind, text)
+
+
 class MissingFfmpegTests(unittest.TestCase):
     def test_a_missing_program_is_explained(self):
         for line, tool in (
@@ -261,6 +275,13 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--audio-quality") + 1], "192K")         # what the hint promises
         self.assertNotIn("--merge-output-format", cmd)
         self.assertNotIn("--embed-chapters", cmd)
+
+    def test_speed_limit(self):
+        self.assertNotIn("--limit-rate", commands.build_command(make_item(), self.s))
+        self.s.update({"speed_limit": 1.5})
+        cmd = commands.build_command(make_item(), self.s)
+        self.assertEqual(cmd[cmd.index("--limit-rate") + 1], "1.5M")
+        self.assertLess(cmd.index("--limit-rate"), cmd.index("--"))
 
     def test_archive_and_cookies(self):
         self.s.update({"use_archive": True, "cookies_file": "/c.txt"})

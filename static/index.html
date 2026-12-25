@@ -279,6 +279,8 @@
           <span class="box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg></span>
           <span id="q-picked">Select all</span>
         </label>
+        <button type="button" class="btn btn-ghost btn-mini" id="q-next-picked" title="Move them ahead of everything else that waits" hidden>Download next</button>
+        <button type="button" class="btn btn-ghost btn-mini" id="q-options-picked" title="Quality, subtitles and SponsorBlock for the selected items" hidden>Options</button>
         <button type="button" class="btn btn-ghost btn-mini" id="q-remove-picked" hidden>Remove selected</button>
         <span class="spacer"></span>
         <button type="button" class="btn btn-ghost btn-mini" id="q-retry-failed">Retry failed</button>
@@ -286,6 +288,7 @@
         <button type="button" class="btn btn-ghost btn-mini" id="q-resume-all">Resume all</button>
         <button type="button" class="btn btn-ghost btn-mini" id="q-clear" title="Take completed, failed and cancelled items off the list. The files stay.">Clear finished</button>
       </div>
+      <p class="sr-only" id="q-said" role="status"></p>
       <div class="queue-list" id="queue-list">
         <p class="muted queue-empty" id="queue-empty">
           Nothing queued. Click a thumbnail above to queue it.
@@ -413,6 +416,35 @@
                 <em>Archive.</em> Skips IDs already recorded in
                 <span class="mono">archive.txt</span> at the destination root —
                 safe to re-run against the same channel.
+              </p>
+            </div>
+            <div class="panel">
+              <p class="label">When &amp; how fast</p>
+              <label class="check" for="hours-limited">
+                <input type="checkbox" id="hours-limited" />
+                <span class="box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg></span>
+                Only start downloads at these hours
+              </label>
+              <div class="field-row hours-row">
+                <span class="field-label">From</span>
+                <input id="hours-from" type="time" aria-label="Download from" />
+                <span class="field-label">to</span>
+                <input id="hours-to" type="time" aria-label="Download until" />
+              </div>
+              <div class="field-row">
+                <label for="speed-limit" class="field-label">Speed limit for each download, in MB/s</label>
+                <input id="speed-limit" type="number" min="0" max="10000" step="0.1" placeholder="none" />
+              </div>
+              <label class="check" for="auto-retry">
+                <input type="checkbox" id="auto-retry" />
+                <span class="box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg></span>
+                Try again after a network error
+              </label>
+              <p class="hint">
+                <em>Hours.</em> The queue still has to be started, and Chive left
+                running; a download under way when the hours end is finished.
+                <em>Trying again.</em> After 1, 5, 20 and 60 minutes. Then the
+                download counts as failed.
               </p>
             </div>
           </div>
@@ -564,6 +596,29 @@
           </div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- ===== Options for queue items ===== -->
+  <div class="modal-overlay" id="options-modal" hidden>
+    <div class="modal options-modal" role="dialog" aria-modal="true" aria-labelledby="options-title" tabindex="-1">
+      <div class="modal-head">
+        <h3 id="options-title">Options</h3>
+        <button type="button" class="modal-close" id="options-close" aria-label="Close options">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <form class="modal-body" id="options-form">
+        <div class="field-row"><label for="opt-quality" class="field-label">Quality</label><select id="opt-quality"></select></div>
+        <div class="field-row" id="opt-subs-row"><label for="opt-subs" class="field-label">Subtitles</label><select id="opt-subs"></select></div>
+        <div class="field-row" id="opt-sb-row"><label for="opt-sb" class="field-label">SponsorBlock</label><select id="opt-sb"></select></div>
+        <div class="check-grid" id="opt-sb-list" role="group" aria-label="SponsorBlock segments"></div>
+        <p class="hint">Only for what you chose here. What you queue next keeps the choices in Settings.</p>
+        <div class="options-actions">
+          <button type="button" class="btn btn-ghost" id="options-cancel">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </form>
     </div>
   </div>
 
