@@ -168,8 +168,11 @@ try {
   // ---- something already in the library is locked, but can be fetched again
   await page.click('#mode-seg button[data-mode="web"]');
   const lookUp = async () => { await page.fill("#channel-url", mediaUrl); await page.press("#channel-url", "Enter"); };
-  page.once("dialog", (d) => d.accept());
   await page.click("#q-clear");
+  await page.waitForSelector(".qitem", { state: "detached" });
+  await page.click(".toast-action");                               // Undo, for real…
+  await page.waitForSelector('.qitem[data-status="completed"]');
+  await page.click("#q-clear");                                    // …and clear it after all
   await page.waitForSelector(".qitem", { state: "detached" });
   await page.click("#settings-btn");
   await page.click('#quality-seg button:has-text("MP3")');

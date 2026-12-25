@@ -14,6 +14,7 @@ from chive import config
 from chive import manager as manager_mod
 from chive.manager import QueueManager
 from chive.models import QueueItem
+from chive.util import detached_popen_kwargs
 
 
 def _videos(*ids):
@@ -99,7 +100,7 @@ class QueueMutationTests(unittest.TestCase):
         self.assertEqual(status_of(self.m, c.id), "pending")
         self.m._items[a.id].status = "completed"
         q = self.m.listen()
-        self.assertEqual(self.m.clear_finished(), 1)
+        self.assertEqual(self.m.clear_finished()[0], 1)
         cleared = [e for e in _drain(q) if e["type"] == "cleared"]
         self.assertEqual(cleared[0]["ids"], [a.id])
         self.assertEqual([i["id"] for i in self.m.snapshot()], [c.id])
@@ -216,6 +217,107 @@ class PersistenceTests(unittest.TestCase):
                          (["intro"], "remove", "youtube"))
 
 
+class BulkActionTests(unittest.TestCase):
+    """Many items at once: one change, one event and one save, not one each."""
+
+    def setUp(self):
+        self.m = make_manager()
+        self.items = self.m.add(_videos("a", "b", "c", "d", "e"), "1080p", [])
+        self.events = self.m.listen()
+        self.saves = 0
+        persist = self.m._persist
+
+        def counted():
+            self.saves += 1
+            persist()
+        self.m._persist = counted
+
+    def order(self):
+        return "".join(i["video_id"] for i in self.m.snapshot())
+
+    def set(self, **statuses):
+        for it in self.items:
+            it.status = statuses.get(it.video_id, it.status)
+
+    def assert_one_event(self, kind):
+        self.assertEqual([e["type"] for e in _drain(self.events)], [kind])
+        self.assertEqual(self.saves, 1)
+
+    def test_remove_many_leaves_what_is_downloading(self):
+        self.set(b="downloading")
+        removed, _ = self.m.remove_many([i.id for i in self.items[:3]] + ["nope"])
+        self.assertEqual(removed, 2)
+        self.assertEqual(self.order(), "bde")
+        self.assert_one_event("cleared")
+
+    def test_undo_puts_items_back_in_their_places(self):
+        a, b, c, d, _ = self.items
+        self.set(d="failed")
+        self.m._open_item_log(d.id)
+        self.m._log_line(d.id, "why it failed")
+        _, first = self.m.remove_many([a.id, c.id])
+        _, second = self.m.remove_many([b.id, d.id])
+        self.assertEqual(self.order(), "e")
+        self.assertEqual(self.m.undo(first), 2)
+        self.assertEqual(self.order(), "ace")
+        self.assertEqual(self.m.undo(second), 2)
+        self.assertEqual(self.order(), "abcde")
+        self.assertEqual(status_of(self.m, d.id), "failed")
+        self.assertEqual(self.m.get_log(d.id), ["why it failed"])
+        self.assertIsNone(self.m.undo(second))          # only once
+        fresh = QueueManager(state_file=self.m.state_file, item_log_dir=self.m.item_log_dir,
+                             start_dispatcher=False)
+        self.assertEqual(len(fresh.snapshot()), 5)
+
+    def test_undo_does_not_queue_something_twice(self):
+        _, token = self.m.remove_many([self.items[0].id, self.items[1].id])
+        self.m.add(_videos("a"), "720p", [])
+        self.assertEqual(self.m.undo(token), 1)
+        self.assertEqual(self.order(), "bcdea")
+
+    def test_undo_brings_back_cleared_items(self):
+        self.set(a="completed", c="failed", e="cancelled")
+        removed, token = self.m.clear_finished()
+        self.assertEqual((removed, self.order()), (3, "bd"))
+        self.m.undo(token)
+        self.assertEqual(self.order(), "abcde")
+
+    def test_only_the_last_removals_can_be_undone(self):
+        with mock.patch.object(manager_mod, "_UNDO_STEPS", 2):
+            self.m._open_item_log(self.items[0].id)
+            tokens = [self.m.remove_many([it.id])[1] for it in self.items[:3]]
+        self.assertIsNone(self.m.undo(tokens[0]))
+        self.assertIsNone(self.m.get_log(self.items[0].id))
+        self.assertEqual(self.m.undo(tokens[1]), 1)
+
+    def test_retry_failed_leaves_cancelled_ones(self):
+        self.set(a="failed", b="cancelled", c="failed", d="completed")
+        self.assertEqual(self.m.retry_failed(), 2)
+        self.assertEqual([i["status"] for i in self.m.snapshot()],
+                         ["pending", "cancelled", "pending", "completed", "pending"])
+        self.assert_one_event("updated")
+
+    def test_pause_all_and_resume_all(self):
+        self.set(a="completed", b="failed")
+        self.assertEqual(self.m.pause_all(), 3)
+        self.assertEqual([i["status"] for i in self.m.snapshot()],
+                         ["completed", "failed", "paused", "paused", "paused"])
+        self.assert_one_event("updated")
+        self.assertEqual(self.m.resume_all(), 3)
+        self.assertEqual(status_of(self.m, self.items[2].id), "pending")
+        self.assertEqual(self.m.resume_all(), 0)
+
+    def test_pause_all_stops_running_downloads(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"], **detached_popen_kwargs())
+        self.addCleanup(proc.wait)
+        self.items[0].status = "downloading"
+        self.m._active_procs[self.items[0].id] = proc
+        self.assertEqual(self.m.pause_all(), 5)
+        self.assertIn(self.items[0].id, self.m._pausing)
+        self.assertNotEqual(proc.wait(timeout=10), 0)
+
+
 class ItemLogTests(unittest.TestCase):
     def setUp(self):
         self.m = make_manager()
@@ -236,13 +338,15 @@ class ItemLogTests(unittest.TestCase):
             self.assertIsNone(self.m._log_path(bad))
             self.assertIsNone(self.m.get_log(bad))
 
-    def test_removing_an_item_deletes_its_log(self):
+    def test_removing_an_item_deletes_its_log_once_undo_is_past(self):
         (a,) = self.m.add(_videos("a"), "1080p", [])
         self.m._open_item_log(a.id)
         self.m._log_line(a.id, "x")
         path = self.m._log_path(a.id)
         self.assertTrue(path.exists())
         self.m.remove(a.id)
+        self.assertTrue(path.exists())          # "Undo" may still want it
+        self.m.shutdown()
         self.assertFalse(path.exists())
 
 

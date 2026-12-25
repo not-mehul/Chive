@@ -34,6 +34,9 @@ sys.path to import chive.tagging.
 from __future__ import annotations
 
 import json
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -144,6 +147,32 @@ def finish(info: dict[str, Any], tags: dict[str, Any] | None, ffmpeg: str | None
             cover.unlink(missing_ok=True)
 
 
+_DURATION_RE = re.compile(r"^\s*Duration: (\d+):(\d\d):(\d\d(?:\.\d+)?)", re.MULTILINE)
+
+
+def ffmpeg_duration(ffmpeg: str, path: str) -> float | None:
+    """A file's length in seconds, read from what ffmpeg says about its input.
+    ffmpeg exits with an error here, since it is given nothing to do."""
+    try:
+        out = subprocess.run([ffmpeg, "-hide_banner", "-i", "file:" + path], stdin=subprocess.DEVNULL,
+                             capture_output=True, encoding="utf-8", errors="replace").stderr
+    except OSError:
+        return None
+    m = _DURATION_RE.search(out)
+    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else None
+
+
+def why_not(ffmpeg: str) -> str:
+    """Why yt-dlp thinks there is no ffmpeg, for the item's log."""
+    try:
+        r = subprocess.run([ffmpeg, "-bsfs"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return f"{ffmpeg} can't be started: {exc}"
+    return (f"{shutil.which(ffmpeg) or ffmpeg} stopped with exit code {r.returncode}: "
+            + " / ".join(r.stdout.strip().splitlines()[-3:]))
+
+
 def main() -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))   # for chive.tagging
     import yt_dlp
@@ -207,6 +236,27 @@ def main() -> int:
             return [] if self._already_have_thumbnail else leftovers, info
 
     EmbedThumbnailPP.run = embed_if_possible
+
+    probe_duration = FFmpegPostProcessor._get_real_video_duration
+
+    def duration_without_ffprobe(self, filepath, fatal=True):
+        """yt-dlp measures the video before cutting SponsorBlock segments, and
+        fails the download when ffprobe is missing. ffmpeg, which does the
+        cutting, can tell as well."""
+        try:
+            return probe_duration(self, filepath, True)
+        except PostProcessingError:
+            if not self.available:
+                _emit("[chive] " + why_not(self._paths.get("ffmpeg") or "ffmpeg"))
+                if fatal:
+                    raise PostProcessingError("ffmpeg not found") from None
+                return None
+            duration = ffmpeg_duration(self.executable, filepath)
+            if duration is None and fatal:
+                raise
+            return duration
+
+    FFmpegPostProcessor._get_real_video_duration = duration_without_ffprobe
 
     with yt_dlp.YoutubeDL(opts) as ydl:
         ydl.add_post_processor(ChivePlanPP(), when="before_dl")

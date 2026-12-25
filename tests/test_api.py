@@ -92,7 +92,8 @@ class HealthTests(ApiTestCase):
         self.assertIn("disk_free", h)
 
     def test_health_reports_ffmpeg_and_ffprobe_separately(self):
-        with mock.patch.object(ytdlp.shutil, "which", side_effect=lambda name: None if name == "ffprobe" else name):
+        with mock.patch.object(ytdlp, "ffmpeg", return_value=ytdlp.Ffmpeg("/x/ffmpeg", "6.1")), \
+                mock.patch.object(ytdlp, "ffprobe_available", return_value=False):
             h = self.client.get("/api/health").get_json()
         self.assertEqual((h["ffmpeg"], h["ffprobe"]), (True, False))
 
@@ -198,6 +199,20 @@ class QueueEndpointTests(ApiTestCase):
         self.assertTrue(self.post("/api/queue/start").get_json()["running"])
         self.assertFalse(self.post("/api/queue/pause").get_json()["running"])
         self.assertEqual(self.post("/api/queue/clear").get_json()["removed"], 0)
+
+    def test_queue_bulk_actions(self):
+        self.post("/api/queue/add", {"videos": [{"video_id": x} for x in ("a", "b", "c")]})
+        ids = [i["id"] for i in self.client.get("/api/queue").get_json()["items"]]
+        self.assertEqual(self.post("/api/queue/pause-all").get_json(), {"changed": 3})
+        self.assertEqual(self.post("/api/queue/resume-all").get_json(), {"changed": 3})
+        self.assertEqual(self.post("/api/queue/retry-failed").get_json(), {"changed": 0})
+        r = self.post("/api/queue/remove", {"ids": ids[:2]}).get_json()
+        self.assertEqual((r["ok"], r["removed"]), (True, 2))
+        self.assertEqual(self.post("/api/queue/undo", {"undo": r["undo"]}).get_json(), {"restored": 2})
+        self.assertEqual([i["id"] for i in self.client.get("/api/queue").get_json()["items"]], ids)
+        self.assertEqual(self.post("/api/queue/undo", {"undo": r["undo"]}).status_code, 410)
+        for bad in ({}, {"ids": []}, {"ids": "abc"}, {"ids": [1]}, {"id": 5}):
+            self.assertEqual(self.post("/api/queue/remove", bad).status_code, 400, bad)
 
     def test_log_endpoint(self):
         self.assertEqual(self.client.get("/api/queue/log").status_code, 400)

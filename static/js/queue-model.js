@@ -39,8 +39,16 @@ export function applyQueueEvent(queue, payload) {
       next[ix] = it;
       return { queue: next, redraw: "item", item: it, statusChanged };
     }
-    case "removed":
-      return { queue: queue.filter((x) => x.id !== payload.id), redraw: "removed", ids: [payload.id] };
+    case "updated": {
+      const changed = new Map((payload.items || []).map((it) => [it.id, it]));
+      return { queue: queue.map((x) => changed.get(x.id) || x), redraw: "all" };
+    }
+    case "restored": {      // an undo: back where they were
+      const items = new Map([...queue, ...(payload.items || [])].map((it) => [it.id, it]));
+      const place = new Map((payload.order || []).map((id, ix) => [id, ix]));
+      const at = (it) => (place.has(it.id) ? place.get(it.id) : Infinity);
+      return { queue: Array.from(items.values()).sort((a, b) => (at(a) === at(b) ? 0 : at(a) - at(b))), redraw: "all" };
+    }
     case "cleared": {
       const ids = payload.ids || queue.filter((x) => FINISHED.has(x.status)).map((x) => x.id);
       const gone = new Set(ids);
@@ -72,7 +80,7 @@ export function itemKey(v) {
 /** Headline numbers for the stats bar. */
 export function queueStats(queue) {
   let speed = 0, archived = 0, remainingBytes = 0, measurable = false;
-  let active = 0, waiting = 0, done = 0, failed = 0;
+  let active = 0, waiting = 0, paused = 0, done = 0, failed = 0, cancelled = 0, partial = 0;
   for (const it of queue) {
     if (it.status === "downloading") {
       active++;
@@ -82,19 +90,47 @@ export function queueStats(queue) {
         remainingBytes += Math.max(0, it.total_bytes - it.downloaded_bytes);
         measurable = true;
       }
+      partial += (it.progress || 0) / 100;
     } else if (it.status === "pending" || it.status === "paused") {
-      waiting++;
+      if (it.status === "paused") paused++;
+      else waiting++;
+      partial += (it.progress || 0) / 100;
     } else if (it.status === "completed") {
       done++;
       if (it.total_bytes) archived += it.total_bytes;
+    } else if (it.status === "cancelled") {
+      cancelled++;
     } else {
       failed++;
     }
   }
+  const over = done + failed + cancelled;
   return {
-    remaining: active + waiting, active, done, failed, speed, archived,
+    remaining: active + waiting + paused, active, waiting, paused, done, failed, cancelled, speed, archived,
+    percent: queue.length ? Math.round((100 * (over + partial)) / queue.length) : 0,
     eta: measurable && speed > 0 ? remainingBytes / speed : null,
   };
+}
+
+/** What the queue bar says about `queueStats`, and the one thing its button
+ *  does: "start", "hold", "resume", "retry" or null. */
+export function queueSummary(s, running) {
+  const list = (...parts) => parts.filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(" · ");
+  const rest = [[s.paused, "paused"], [s.failed, "failed"]];
+  if (s.active) {
+    return { head: running ? `Downloading ${s.active}` : `Stopping after ${s.active === 1 ? "this download" : `these ${s.active}`}`,
+      detail: list([s.waiting, "waiting"], ...rest), action: running ? "hold" : "start" };
+  }
+  if (s.waiting) {
+    return { head: running ? "Starting…" : "Queue stopped", detail: list([s.waiting, "waiting"], ...rest),
+      action: running ? "hold" : "start" };
+  }
+  if (s.paused) return { head: "Paused", detail: list(...rest), action: "resume" };
+  if (s.done || s.failed || s.cancelled) {
+    return { head: s.failed ? "Finished with problems" : "All done",
+      detail: list([s.done, "downloaded"], [s.failed, "failed"], [s.cancelled, "cancelled"]), action: s.failed ? "retry" : null };
+  }
+  return { head: "Nothing queued", detail: "", action: null };
 }
 
 /** The status wording on a queue row. */

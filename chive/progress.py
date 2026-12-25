@@ -16,6 +16,7 @@ import json
 import re
 from pathlib import Path
 
+from . import ytdlp
 from .models import QueueItem
 from .util import fmt_eta, human_bytes
 
@@ -30,9 +31,14 @@ PROGRESS_TEMPLATE = (
 PROGRESS, POSTPROCESS, ARCHIVED, ON_DISK, FILE, OTHER = (
     "progress", "postprocess", "archived", "on_disk", "file", "other")
 
-AGE_RESTRICTED = "Age-restricted — add cookies under Settings → Access & throughput"
+AGE_RESTRICTED = "Age-restricted — add cookies under Settings → Sign-in"
+
+BOT_CHECK = ("YouTube wants a signed-in browser — choose yours under Settings → Sign-in, "
+             "then Retry")
 
 FFMPEG_INCOMPLETE = "{} is missing — install the complete ffmpeg package, restart Chive, then Retry"
+FFMPEG_UNUSABLE = "ffmpeg can't be used — {}"
+FORBIDDEN = "The site refused the download (HTTP 403) — Retry; if it stays, press Update yt-dlp in Settings"
 
 _FILEPATH_RE = re.compile(r"^filepath:(.+)$")
 _ERROR_RE = re.compile(r"^ERROR:\s*(.+)$", re.IGNORECASE)
@@ -113,7 +119,7 @@ def looks_age_restricted(text: str) -> bool:
     t = text.lower()
     return any(s in t for s in (
         "sign in to confirm your age", "age-restricted",
-        "inappropriate for some users", "confirm you're not a bot",
+        "inappropriate for some users",
     ))
 
 
@@ -190,12 +196,26 @@ def apply_line(item: QueueItem, line: str) -> str:
         msg = err.group(1)
         tool = _NO_FFMPEG_RE.search(msg)
         if tool:
-            msg = FFMPEG_INCOMPLETE.format(tool[1].lower())
+            msg = _explain_ffmpeg(tool[1].lower())
+        elif "not a bot" in msg:            # "you’re": YouTube's apostrophe varies
+            msg = BOT_CHECK
+        elif "HTTP Error 403" in msg:
+            msg = FORBIDDEN
         item.message = (AGE_RESTRICTED if looks_age_restricted(msg) else msg)[:200]
         return OTHER
     if looks_age_restricted(line):
         item.message = AGE_RESTRICTED
     return OTHER
+
+
+def _explain_ffmpeg(tool: str) -> str:
+    """yt-dlp says "not found" for a program that is there but doesn't start."""
+    ours = ytdlp.ffmpeg()
+    if tool == "ffmpeg" and ours.path:
+        return FFMPEG_UNUSABLE.format("the reason is in this item's log")
+    if tool == "ffmpeg" and ours.problem and "doesn't start" in ours.problem:
+        return FFMPEG_UNUSABLE.format(ours.problem)
+    return FFMPEG_INCOMPLETE.format(tool)
 
 
 def summary(item: QueueItem) -> str:

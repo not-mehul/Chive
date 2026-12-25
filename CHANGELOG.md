@@ -3,6 +3,58 @@
 All notable changes to Chive are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] — 2026-12-25
+
+### Added
+- A queue bar at the bottom of the window, in every view: what the queue is
+  doing, its progress, and the button it needs (Start, Hold, Resume all or
+  Retry failed).
+- *Save as* beside Fetch sets the quality (or music format) of what you queue
+  next, and a link shows what SponsorBlock will do.
+- Queue actions on many items: Retry failed, Pause all, Resume all, and tick
+  rows to remove them together.
+- Undo for items removed or cleared from the queue, instead of a question
+  before it. They return to their places, with their logs.
+- Length filters are in minutes, with presets such as *Under 10 min*.
+- Page controls below the videos as well as above.
+
+### Changed
+- Settings is split into sections with a side menu. The download folder and
+  quality come first; cookies are under *Sign-in*.
+- Retry and Resume say so when the queue is stopped, and offer Start.
+- Messages stack instead of replacing each other, and show above an open
+  window.
+- The page says "queued", not "Selected", for what is in the queue.
+
+### Fixed
+- *Unqueue all* sends one request and saves once, not once for each item.
+- Checkboxes and buttons show where the keyboard focus is.
+- Queue rows and the download folder field fit on a phone.
+
+## [1.3.3] — 2026-12-25
+
+### Fixed
+- ffmpeg starts when Chive is run from the terminal of a Flatpak app, such as
+  a code editor. The app's own libraries used to stop it.
+- YouTube's "confirm you're not a bot" points to the cookie setting.
+
+## [1.3.2] — 2026-12-25
+
+### Fixed
+- "ffmpeg not found" although it is installed: Chive now checks that ffmpeg
+  really starts. It skips a broken one that comes first on the PATH, and
+  ignores library settings (such as `LD_LIBRARY_PATH`) that keep it from
+  starting. If none works, the main page and the item say why.
+- A download refused with HTTP 403 says what to do about it.
+
+## [1.3.1] — 2026-12-25
+
+### Fixed
+- Videos with SponsorBlock segments no longer fail with "ffprobe not found".
+  Chive measures them with ffmpeg when ffprobe is missing, so only ffmpeg is
+  needed. (The standalone yt-dlp program still needs both.)
+- Pressing Enter on another channel works while a lookup is still running.
+
 ## [1.3.0] — 2026-12-24
 
 ### Added

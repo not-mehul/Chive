@@ -109,6 +109,10 @@
           placeholder="URL, @handle, or a channel name to search…"
         />
         <datalist id="channel-history"></datalist>
+        <label class="sort-control quality-pick" title="How new items are saved. Items already queued keep theirs.">
+          <span class="sort-label">Save as</span>
+          <select id="quick-quality" aria-label="Quality for new downloads"></select>
+        </label>
         <button type="submit" class="btn btn-primary" id="scrape-btn">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3-3"></path></svg>
           Fetch
@@ -135,6 +139,7 @@
           Ignore Shorts
         </label>
         <span class="source-options-hint" id="shorts-skip-note"></span>
+        <button type="button" class="link-btn" id="quick-sb" title="Change what SponsorBlock does to new downloads"></button>
       </div>
       <p class="hint" id="scrape-hint">
         Paste a channel/playlist URL or an <span class="mono">@handle</span>, or
@@ -143,38 +148,16 @@
     </section>
 
     <section class="section channel-meta" id="channel-meta" hidden>
-      <div class="meta-grid">
-        <div class="meta-cell">
-          <span class="label">Page</span>
-          <span class="meta-value mono" id="meta-page">1</span>
-        </div>
-        <div class="meta-cell">
-          <span class="label">On this page</span>
-          <span class="meta-value mono" id="meta-count">0</span>
-        </div>
-        <div class="meta-cell">
-          <span class="label">Selected</span>
-          <span class="meta-value mono" id="meta-selected">0</span>
-        </div>
-      </div>
-      <div class="meta-actions">
-        <button class="btn btn-ghost btn-icon" id="prev-page" type="button" disabled title="Previous page" aria-label="Previous page">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"></path></svg>
-        </button>
-        <button class="btn btn-ghost btn-icon" id="next-page" type="button" title="Next page" aria-label="Next page">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"></path></svg>
-        </button>
+      <div class="pager" role="group" aria-label="Page controls above the list">
+        <button class="btn btn-ghost btn-icon" id="prev-page" data-page="prev" type="button" disabled title="Previous page" aria-label="Previous page"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></button>
+        <span class="pager-page">Page <span class="mono" id="meta-page" data-page="number">1</span></span>
+        <button class="btn btn-ghost btn-icon" id="next-page" data-page="next" type="button" title="Next page" aria-label="Next page"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
+        <span class="pager-count"><span class="mono" id="meta-count" data-page="count">0</span> here · <span class="mono" id="meta-queued" data-page="queued">0</span> queued</span>
         <span class="spacer"></span>
         <button class="btn btn-ghost btn-compact podcast-only" id="follow-btn" type="button" aria-pressed="false"
           title="Follow: queue new episodes automatically when you check for new ones">Follow</button>
-        <button class="btn btn-ghost btn-compact" id="select-page" type="button" title="Queue every video on this page">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"></path><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>
-          Queue all
-        </button>
-        <button class="btn btn-ghost btn-compact" id="clear-selection" type="button" title="Unqueue this page">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M15 9l-6 6M9 9l6 6"></path></svg>
-          Unqueue all
-        </button>
+        <button class="btn btn-ghost btn-compact" id="select-page" data-page="all" type="button" title="Queue every video on this page">Queue all</button>
+        <button class="btn btn-ghost btn-compact" id="clear-selection" data-page="none" type="button" title="Unqueue this page">Unqueue all</button>
       </div>
     </section>
 
@@ -212,12 +195,13 @@
       <div class="advanced-filters youtube-only" id="advanced-filters" hidden>
         <div class="filter-grid">
           <div class="filter-field">
-            <span class="label">Duration · seconds</span>
+            <span class="label">Length · minutes</span>
             <div class="range-pair">
-              <input id="f-dur-min" type="number" aria-label="Shortest duration, in seconds" min="0" step="1" placeholder="min" />
+              <input id="f-dur-min" type="number" aria-label="Shortest length, in minutes" min="0" step="any" placeholder="min" />
               <span class="range-dash">–</span>
-              <input id="f-dur-max" type="number" aria-label="Longest duration, in seconds" min="0" step="1" placeholder="max" />
+              <input id="f-dur-max" type="number" aria-label="Longest length, in minutes" min="0" step="any" placeholder="max" />
             </div>
+            <div class="presets" id="length-presets" role="group" aria-label="Common lengths"></div>
           </div>
           <div class="filter-field">
             <span class="label">Views</span>
@@ -238,7 +222,7 @@
         </div>
         <div class="filter-footer">
           <p class="hint" id="filter-note">
-            Filters run across the whole channel. Duration/view/date filters apply
+            Filters run across the whole channel. Length, view and date filters apply
             only where YouTube exposes that metadata; titles always match.
           </p>
           <div class="filter-actions">
@@ -251,12 +235,21 @@
       <div class="grid-empty" id="grid-empty" hidden>
         <p class="muted">No videos on this page.</p>
       </div>
+      <div class="pager" role="group" aria-label="Page controls below the list">
+        <button class="btn btn-ghost btn-icon" data-page="prev" type="button" disabled title="Previous page" aria-label="Previous page"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></button>
+        <span class="pager-page">Page <span class="mono" data-page="number">1</span></span>
+        <button class="btn btn-ghost btn-icon" data-page="next" type="button" title="Next page" aria-label="Next page"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
+        <span class="pager-count"><span class="mono" data-page="count">0</span> here · <span class="mono" data-page="queued">0</span> queued</span>
+        <span class="spacer"></span>
+        <button class="btn btn-ghost btn-compact" data-page="all" type="button" title="Queue every video on this page">Queue all</button>
+        <button class="btn btn-ghost btn-compact" data-page="none" type="button" title="Unqueue this page">Unqueue all</button>
+      </div>
     </section>
 
     <section class="section queue-section" aria-labelledby="q-title">
       <div class="section-head">
         <span class="marker">Queue.</span>
-        <h2 id="q-title" class="section-title">
+        <h2 id="q-title" class="section-title" tabindex="-1">
           <span id="q-count">0</span>
           <span class="muted-inline" id="q-meta">items</span>
         </h2>
@@ -270,9 +263,6 @@
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
             Hold
           </button>
-          <button class="btn btn-ghost btn-icon" id="q-clear" type="button" title="Clear finished" aria-label="Clear finished items">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m2 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path></svg>
-          </button>
         </div>
       </div>
       <div class="queue-stats" id="queue-stats" hidden>
@@ -281,6 +271,20 @@
         <span class="qstat"><span class="qstat-k">Speed</span><span class="qstat-v mono" id="stat-speed">—</span></span>
         <span class="qstat"><span class="qstat-k">Archived</span><span class="qstat-v mono" id="stat-size">0 B</span></span>
         <span class="qstat"><span class="qstat-k">ETA</span><span class="qstat-v mono" id="stat-eta">—</span></span>
+      </div>
+      <p class="queue-note" id="q-note" hidden>The queue is stopped. Nothing here downloads until you press Start.</p>
+      <div class="queue-tools" id="queue-tools" role="group" aria-label="Queue actions" hidden>
+        <label class="check" for="q-all">
+          <input type="checkbox" id="q-all" />
+          <span class="box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 5 5L20 7"/></svg></span>
+          <span id="q-picked">Select all</span>
+        </label>
+        <button type="button" class="btn btn-ghost btn-mini" id="q-remove-picked" hidden>Remove selected</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost btn-mini" id="q-retry-failed">Retry failed</button>
+        <button type="button" class="btn btn-ghost btn-mini" id="q-pause-all" title="Pauses every download, including the one in progress">Pause all</button>
+        <button type="button" class="btn btn-ghost btn-mini" id="q-resume-all">Resume all</button>
+        <button type="button" class="btn btn-ghost btn-mini" id="q-clear" title="Take completed, failed and cancelled items off the list. The files stay.">Clear finished</button>
       </div>
       <div class="queue-list" id="queue-list">
         <p class="muted queue-empty" id="queue-empty">
@@ -334,11 +338,24 @@
       </p>
       <p class="footer-meta">
         <span class="brand-mini">Chive</span>
-        <span class="mono" id="app-version">v1.3.0</span>
+        <span class="mono" id="app-version">v1.4.0</span>
         · ar·chive everything, snip the fluff.
       </p>
     </footer>
   </main>
+
+  <!-- ===== The queue, always in view ===== -->
+  <section class="queue-bar" id="queue-bar" aria-label="Queue status">
+    <div class="qb-progress" id="qb-progress" role="progressbar" aria-label="Queue progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="bar"></div></div>
+    <div class="queue-bar-in">
+      <p class="qb-text" id="qb-status" role="status"><strong id="qb-head">Nothing queued</strong> <span id="qb-detail"></span></p>
+      <span class="qb-rate mono" id="qb-rate"></span>
+      <button type="button" class="btn btn-ghost btn-compact" id="qb-show" aria-label="Show queue"><span class="qb-wide">Show</span> queue</button>
+      <button type="button" class="btn btn-primary btn-compact" id="qb-go" hidden>Start</button>
+    </div>
+  </section>
+
+  <div class="toasts" id="toasts"></div>
 
   <!-- ===== Settings modal ===== -->
   <div class="modal-overlay" id="settings-modal" hidden>
@@ -350,10 +367,56 @@
         </button>
       </div>
       <div class="modal-body settings-body">
-
-        <div class="settings-group">
-          <h4 class="settings-group-title">Trim &amp; fidelity</h4>
-          <div class="config-grid">
+        <div class="settings-nav" id="settings-nav" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
+          <button type="button" role="tab" id="set-tab-downloads" data-section="downloads" aria-controls="set-downloads" aria-selected="true" class="active">Downloads</button>
+          <button type="button" role="tab" id="set-tab-sponsorblock" data-section="sponsorblock" aria-controls="set-sponsorblock" aria-selected="false" tabindex="-1">SponsorBlock</button>
+          <button type="button" role="tab" id="set-tab-files" data-section="files" aria-controls="set-files" aria-selected="false" tabindex="-1">Tags &amp; captions</button>
+          <button type="button" role="tab" id="set-tab-audio" data-section="audio" aria-controls="set-audio" aria-selected="false" tabindex="-1">Music &amp; podcasts</button>
+          <button type="button" role="tab" id="set-tab-signin" data-section="signin" aria-controls="set-signin" aria-selected="false" tabindex="-1">Sign-in</button>
+          <button type="button" role="tab" id="set-tab-alerts" data-section="alerts" aria-controls="set-alerts" aria-selected="false" tabindex="-1">Notifications</button>
+          <button type="button" role="tab" id="set-tab-engine" data-section="engine" aria-controls="set-engine" aria-selected="false" tabindex="-1">Engine &amp; storage</button>
+        </div>
+        <div class="settings-panes">
+          <div class="settings-group" role="tabpanel" id="set-downloads" aria-labelledby="set-tab-downloads">
+            <div class="panel">
+              <div class="dest-row">
+                <div class="dest-current">
+                  <span class="label">Download folder</span>
+                  <p class="mono dest-path" id="dest-path">./downloads</p>
+                </div>
+                <form id="dest-form" class="dest-edit">
+                  <input id="dest-input" type="text" aria-label="Download folder" placeholder="absolute path · ~/Videos/YT" spellcheck="false" />
+                  <button type="submit" class="btn btn-ghost">Save</button>
+                </form>
+              </div>
+            </div>
+            <div class="panel">
+              <p class="label">Quality · format preset</p>
+              <div class="seg" role="radiogroup" aria-label="Quality preset" id="quality-seg"></div>
+              <p class="hint" id="quality-hint">
+                1080p MP4 is the default — a balance of fidelity and disk.
+                Audio presets skip video streams entirely.
+              </p>
+            </div>
+            <div class="panel">
+              <p class="label">Parallel downloads &amp; archive</p>
+              <div class="field-row">
+                <label for="concurrency-input" class="field-label">Downloads at once</label>
+                <input id="concurrency-input" type="number" min="1" max="4" step="1" value="1" />
+              </div>
+              <label class="check archive-check" for="use-archive">
+                <input type="checkbox" id="use-archive" />
+                <span class="box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg></span>
+                Use download archive
+              </label>
+              <p class="hint">
+                <em>Archive.</em> Skips IDs already recorded in
+                <span class="mono">archive.txt</span> at the destination root —
+                safe to re-run against the same channel.
+              </p>
+            </div>
+          </div>
+          <div class="settings-group" role="tabpanel" id="set-sponsorblock" aria-labelledby="set-tab-sponsorblock" hidden>
             <div class="panel">
               <p class="label">SponsorBlock · segments</p>
               <div class="check-grid" id="sb-grid"></div>
@@ -367,21 +430,8 @@
                 video and labels the segments as skippable chapters.
               </p>
             </div>
-
-            <div class="panel">
-              <p class="label">Quality · format preset</p>
-              <div class="seg" role="radiogroup" aria-label="Quality preset" id="quality-seg"></div>
-              <p class="hint" id="quality-hint">
-                1080p MP4 is the default — a balance of fidelity and disk.
-                Audio presets skip video streams entirely.
-              </p>
-            </div>
           </div>
-        </div>
-
-        <div class="settings-group">
-          <h4 class="settings-group-title">Library &amp; captions</h4>
-          <div class="config-grid">
+          <div class="settings-group" role="tabpanel" id="set-files" aria-labelledby="set-tab-files" hidden>
             <div class="panel">
               <p class="label">Embed into file</p>
               <div class="check-grid" id="embed-grid">
@@ -407,7 +457,6 @@
                 without sidecars.
               </p>
             </div>
-
             <div class="panel">
               <p class="label">Subtitles &amp; captions</p>
               <label class="check" for="subs-enabled">
@@ -438,53 +487,7 @@
               </p>
             </div>
           </div>
-        </div>
-
-        <div class="settings-group">
-          <h4 class="settings-group-title">Access &amp; throughput</h4>
-          <div class="config-grid">
-            <div class="panel">
-              <p class="label">Cookies · age-restricted videos</p>
-              <div class="field-row">
-                <label for="cookies-browser" class="field-label">Read from browser</label>
-                <select id="cookies-browser">
-                  <option value="">None</option>
-                </select>
-              </div>
-              <div class="field-row">
-                <label for="cookies-file" class="field-label">Cookies file</label>
-                <input id="cookies-file" type="text" spellcheck="false" placeholder="path to cookies.txt" />
-              </div>
-              <p class="hint">
-                <em>Why.</em> YouTube blocks age-restricted videos for signed-out
-                clients. Pointing yt-dlp at a logged-in browser is the simplest
-                fix. The file path is used only when no browser is selected.
-              </p>
-            </div>
-
-            <div class="panel">
-              <p class="label">Concurrency &amp; archive</p>
-              <div class="field-row">
-                <label for="concurrency-input" class="field-label">Parallel downloads</label>
-                <input id="concurrency-input" type="number" min="1" max="4" step="1" value="1" />
-              </div>
-              <label class="check archive-check" for="use-archive">
-                <input type="checkbox" id="use-archive" />
-                <span class="box"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg></span>
-                Use download archive
-              </label>
-              <p class="hint">
-                <em>Archive.</em> Skips IDs already recorded in
-                <span class="mono">archive.txt</span> at the destination root —
-                safe to re-run against the same channel.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div class="settings-group">
-          <h4 class="settings-group-title">Music, podcasts &amp; alerts</h4>
-          <div class="config-grid">
+          <div class="settings-group" role="tabpanel" id="set-audio" aria-labelledby="set-tab-audio" hidden>
             <div class="panel">
               <p class="label">Music · format</p>
               <div class="seg" role="radiogroup" aria-label="Music format" id="music-format-seg"></div>
@@ -506,6 +509,34 @@
                 <label for="sync-hours" class="field-label">Check followed shows</label>
                 <select id="sync-hours"></select>
               </div>
+              <p class="hint">
+                <em>Following.</em> Chive looks for new episodes of the shows you
+                follow and queues them.
+              </p>
+            </div>
+          </div>
+          <div class="settings-group" role="tabpanel" id="set-signin" aria-labelledby="set-tab-signin" hidden>
+            <div class="panel">
+              <p class="label">Cookies · sign-in for YouTube</p>
+              <div class="field-row">
+                <label for="cookies-browser" class="field-label">Read from browser</label>
+                <select id="cookies-browser">
+                  <option value="">None</option>
+                </select>
+              </div>
+              <div class="field-row">
+                <label for="cookies-file" class="field-label">Cookies file</label>
+                <input id="cookies-file" type="text" spellcheck="false" placeholder="path to cookies.txt" />
+              </div>
+              <p class="hint">
+                <em>Why.</em> YouTube blocks age-restricted videos for signed-out
+                clients, and sometimes asks to “confirm you’re not a bot”. Pointing yt-dlp at a logged-in browser is the simplest
+                fix. The file path is used only when no browser is selected.
+              </p>
+            </div>
+          </div>
+          <div class="settings-group" role="tabpanel" id="set-alerts" aria-labelledby="set-tab-alerts" hidden>
+            <div class="panel">
               <p class="label">Desktop notifications</p>
               <label class="check" for="notify-toggle">
                 <input type="checkbox" id="notify-toggle" />
@@ -517,40 +548,21 @@
               </p>
             </div>
           </div>
-        </div>
-
-        <div class="settings-group">
-          <h4 class="settings-group-title">Destination</h4>
-          <div class="panel">
-            <div class="dest-row">
-              <div class="dest-current">
-                <span class="label">Current path</span>
-                <p class="mono dest-path" id="dest-path">./downloads</p>
+          <div class="settings-group" role="tabpanel" id="set-engine" aria-labelledby="set-tab-engine" hidden>
+            <div class="panel">
+              <p class="hint" id="env-hint"></p>
+              <div class="engine-strip">
+                <span class="engine-tool" id="engine-ytdlp">yt-dlp <span class="mono" id="ytdlp-ver">—</span></span>
+                <button type="button" class="btn btn-ghost btn-mini" id="update-ytdlp">Update yt-dlp</button>
+                <span class="engine-tool" id="engine-ffmpeg">ffmpeg <span class="mono" id="ffmpeg-ver">—</span></span>
+                <span class="engine-tool" id="engine-js" title="The JavaScript runtime yt-dlp uses for YouTube">JS <span class="mono" id="js-ver">—</span></span>
+                <span class="spacer"></span>
+                <span class="engine-tool mono" id="disk-readout"></span>
               </div>
-              <form id="dest-form" class="dest-edit">
-                <input id="dest-input" type="text" aria-label="Download folder" placeholder="absolute path · ~/Videos/YT" spellcheck="false" />
-                <button type="submit" class="btn btn-ghost">Save</button>
-              </form>
+              <p class="hint" id="ytdlp-note" hidden style="color: var(--notice-fg);"></p>
             </div>
           </div>
         </div>
-
-        <div class="settings-group">
-          <h4 class="settings-group-title">Engine &amp; storage</h4>
-          <div class="panel">
-            <p class="hint" id="env-hint"></p>
-            <div class="engine-strip">
-              <span class="engine-tool" id="engine-ytdlp">yt-dlp <span class="mono" id="ytdlp-ver">—</span></span>
-              <button type="button" class="btn btn-ghost btn-mini" id="update-ytdlp">Update yt-dlp</button>
-              <span class="engine-tool" id="engine-ffmpeg">ffmpeg <span class="mono" id="ffmpeg-ver">—</span></span>
-              <span class="engine-tool" id="engine-js" title="The JavaScript runtime yt-dlp uses for YouTube">JS <span class="mono" id="js-ver">—</span></span>
-              <span class="spacer"></span>
-              <span class="engine-tool mono" id="disk-readout"></span>
-            </div>
-            <p class="hint" id="ytdlp-note" hidden style="color: var(--notice-fg);"></p>
-          </div>
-        </div>
-
       </div>
     </div>
   </div>

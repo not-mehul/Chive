@@ -1,5 +1,6 @@
 """Output-line parsing, whole-item progress aggregation, and command building."""
 
+import os
 import unittest
 from unittest import mock
 
@@ -98,11 +99,79 @@ class MissingFfmpegTests(unittest.TestCase):
                 ("ERROR: Postprocessing: ffprobe and ffmpeg not found. Please install or provide the path", "ffmpeg"),
                 ("ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting", "ffmpeg")):
             it = make_item()
-            progress.apply_line(it, line)
+            with mock.patch.object(ytdlp, "ffmpeg", return_value=ytdlp.Ffmpeg(problem="ffmpeg is not installed")):
+                progress.apply_line(it, line)
             self.assertEqual(it.message, progress.FFMPEG_INCOMPLETE.format(tool))
         it = make_item()
         progress.apply_line(it, "ERROR: Postprocessing: ffprobe exited with code 1")
         self.assertIn("exited with code 1", it.message)
+
+
+    def test_one_that_does_not_start_is_not_called_missing(self):
+        line = "ERROR: Postprocessing: ffmpeg not found"
+        for ours, said in ((ytdlp.Ffmpeg(problem="/x/ffmpeg doesn't start: no libavutil"), "no libavutil"),
+                           (ytdlp.Ffmpeg("/x/ffmpeg", "6.1"), "log")):
+            it = make_item()
+            with mock.patch.object(ytdlp, "ffmpeg", return_value=ours):
+                progress.apply_line(it, line)
+            self.assertIn(said, it.message)
+            self.assertNotIn("missing", it.message)
+
+    def test_the_bot_check_points_to_the_cookie_setting(self):
+        for apostrophe in "’'":
+            it = make_item()
+            progress.apply_line(it, f"ERROR: [youtube] x: Sign in to confirm you{apostrophe}re not a bot. This helps")
+            self.assertEqual(it.message, progress.BOT_CHECK)
+
+    def test_a_refused_download_says_what_to_do(self):
+        it = make_item()
+        progress.apply_line(it, "ERROR: unable to download video data: HTTP Error 403: Forbidden")
+        self.assertEqual(it.message, progress.FORBIDDEN)
+
+
+@unittest.skipIf(os.name == "nt", "uses shell scripts as stand-ins")
+class FindFfmpegTests(unittest.TestCase):
+    def _ffmpeg(self, script):
+        path = support.tmpdir() / "ffmpeg"
+        path.write_text("#!/bin/sh\n" + script)
+        path.chmod(0o755)
+        return path
+
+    def _find(self, *paths, **env):
+        path = os.pathsep.join(str(p.parent) for p in paths)
+        with mock.patch.dict(os.environ, {"PATH": path, **env}), mock.patch.object(ytdlp, "_USUAL_FOLDERS", ()), \
+                mock.patch.object(ytdlp, "_ffmpeg", None):
+            return ytdlp.ffmpeg(), ytdlp.ffmpeg_args(), ytdlp.download_env()
+
+    def test_a_broken_one_that_comes_first_is_passed_over(self):
+        broken = self._ffmpeg("echo no library >&2; exit 127")
+        good = self._ffmpeg("echo ffmpeg version 6.1.1-3ubuntu5 Copyright")
+        found, args, _ = self._find(broken, good)
+        self.assertEqual((found.path, found.version), (str(good), "6.1.1-3ubuntu5"))
+        self.assertEqual(args, ["--ffmpeg-location", str(good)])
+        self.assertEqual(self._find(good)[1], [])               # yt-dlp finds that one itself
+
+    def test_it_runs_without_foreign_libraries(self):
+        picky = self._ffmpeg('[ -z "$LD_LIBRARY_PATH" ] || exit 127; echo ffmpeg version 7')
+        found, _, env = self._find(picky, LD_LIBRARY_PATH="/snap/x")
+        self.assertEqual(found.path, str(picky))
+        self.assertNotIn("LD_LIBRARY_PATH", env)
+        fine = self._ffmpeg("echo ffmpeg version 7")
+        self.assertIn("LD_LIBRARY_PATH", self._find(fine, LD_LIBRARY_PATH="/snap/x")[2])     # left alone
+
+    def test_inside_a_flatpak_app_it_gets_the_systems_libraries(self):
+        picky = self._ffmpeg('case "$LD_LIBRARY_PATH" in /usr/lib/*) echo ffmpeg version 7;; *) echo no >&2; exit 1; esac')
+        with mock.patch.object(ytdlp, "_FLATPAK", True):
+            found, _, env = self._find(picky)
+            self.assertEqual((found.path, env["LD_LIBRARY_PATH"]), (str(picky), ytdlp._SYSTEM_LIBRARIES))
+            hopeless, _, _ = self._find(self._ffmpeg("echo no library >&2; exit 1"))
+        self.assertIn("Flatpak", hopeless.problem)
+        self.assertIn("no library", hopeless.problem)
+        self.assertIsNone(self._find(picky)[0].path)              # elsewhere, nothing is forced
+
+    def test_the_problem_is_named(self):
+        self.assertIn("no library", self._find(self._ffmpeg("echo no library >&2; exit 127"))[0].problem)
+        self.assertEqual(self._find()[0].problem, "ffmpeg is not installed")
 
 
 class AggregateProgressTests(unittest.TestCase):

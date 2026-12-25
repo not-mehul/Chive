@@ -48,6 +48,14 @@ export function safeFileName(title, fallback = "log") {
   return (title || fallback).replace(/[^\w.-]+/g, "_").slice(0, 60) || fallback;
 }
 
+/** Lengths are typed in minutes and sent in seconds; "" means no limit. */
+export function minutesToSeconds(v) {
+  return v === "" || !isFinite(v) ? "" : String(Math.round(Number(v) * 60));
+}
+export function secondsToMinutes(v) {
+  return v === "" ? "" : String(Number((Number(v) / 60).toFixed(2)));
+}
+
 /** The YouTube filters in use, as [{ key, label }] for the removable tags. */
 export function activeFilters(f) {
   const labels = {

@@ -82,7 +82,7 @@ class MediaServer:
                 pass
 
             def do_GET(self):
-                data = files.get(self.path.lstrip("/"))
+                data = files.get(self.path.lstrip("/").split("?")[0])
                 if data is None:
                     self.send_error(404)
                     return

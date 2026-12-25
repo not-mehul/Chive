@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  applyQueueEvent, isIndeterminate, itemKey, queueStats, queuedKeys, statusText,
+  applyQueueEvent, isIndeterminate, itemKey, queueStats, queueSummary, queuedKeys, statusText,
 } from "../../static/js/queue-model.js";
 
 const item = (id, status = "pending", extra = {}) => ({ id, video_id: `v-${id}`, status, ...extra });
@@ -42,12 +42,10 @@ test("an update for an unknown item is added", () => {
   assert.equal(r.queue.length, 1);
 });
 
-test("removed and cleared drop rows without a full redraw", () => {
+test("cleared drops rows without a full redraw", () => {
   const q = [item("a", "completed"), item("b"), item("c", "failed")];
-  let r = applyQueueEvent(q, { type: "removed", id: "b" });
-  assert.deepEqual(r.ids, ["b"]);
+  let r = applyQueueEvent(q, { type: "cleared", ids: ["a", "c"] });
   assert.equal(r.redraw, "removed");
-  r = applyQueueEvent(q, { type: "cleared", ids: ["a", "c"] });
   assert.deepEqual(r.queue.map((x) => x.id), ["b"]);
   // Older servers sent no ids: fall back to every finished item.
   r = applyQueueEvent(q, { type: "cleared" });
@@ -107,4 +105,38 @@ test("isIndeterminate", () => {
   assert.equal(isIndeterminate(item("a", "downloading", { message: "Merging streams" }), phases), true);
   assert.equal(isIndeterminate(item("a", "downloading", { message: "Downloading video" }), phases), false);
   assert.equal(isIndeterminate(item("a", "completed", { message: "Merging streams" }), phases), false);
+});
+
+test("a bulk update changes the items it names, in place", () => {
+  const q = [item("a", "failed"), item("b"), item("c", "failed")];
+  const r = applyQueueEvent(q, { type: "updated", items: [item("c"), item("a")] });
+  assert.deepEqual(r.queue.map((x) => [x.id, x.status]), [["a", "pending"], ["b", "pending"], ["c", "pending"]]);
+  assert.equal(r.redraw, "all");
+});
+
+test("restored items return to their places", () => {
+  const r = applyQueueEvent([item("b"), item("d")],
+    { type: "restored", items: [item("a"), item("c")], order: ["a", "b", "c", "d"] });
+  assert.deepEqual(r.queue.map((x) => x.id), ["a", "b", "c", "d"]);
+});
+
+test("the queue bar says what is going on and offers the one thing to do", () => {
+  const say = (running, ...statuses) => {
+    const { head, detail, action } = queueSummary(queueStats(statuses.map((s, ix) => item(String(ix), s))), running);
+    return [head, detail, action];
+  };
+  assert.deepEqual(say(false), ["Nothing queued", "", null]);
+  assert.deepEqual(say(false, "pending", "pending", "paused"), ["Queue stopped", "2 waiting · 1 paused", "start"]);
+  assert.deepEqual(say(true, "downloading", "pending"), ["Downloading 1", "1 waiting", "hold"]);
+  assert.deepEqual(say(false, "downloading", "pending"), ["Stopping after this download", "1 waiting", "start"]);
+  // Start would do nothing for these: they have to be resumed.
+  assert.deepEqual(say(true, "paused", "completed"), ["Paused", "1 paused", "resume"]);
+  assert.deepEqual(say(true, "completed", "failed"), ["Finished with problems", "1 downloaded · 1 failed", "retry"]);
+  assert.deepEqual(say(true, "completed", "cancelled"), ["All done", "1 downloaded · 1 cancelled", null]);
+});
+
+test("queue progress counts finished items and parts of the others", () => {
+  assert.equal(queueStats([]).percent, 0);
+  assert.equal(queueStats([item("a", "completed"), item("b", "downloading", { progress: 50 }), item("c"),
+    item("d", "failed")]).percent, 63);
 });

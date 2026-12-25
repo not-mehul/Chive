@@ -11,12 +11,14 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from .config import RUNNER_PATH, YTDLP_REQUIREMENTS
@@ -63,13 +65,93 @@ def runner_cmd() -> list[str] | None:
     return None
 
 
-def ffmpeg_available() -> bool:
-    return shutil.which("ffmpeg") is not None
+@dataclass(frozen=True)
+class Ffmpeg:
+    path: str | None = None             # one that runs
+    version: str | None = None
+    libraries: str | None = None        # it only starts with this LD_LIBRARY_PATH ("" = with none)
+    problem: str | None = None          # why there is none
+
+
+# They make programs load other libraries than their own. Some terminals and
+# Python distributions set them, and the system's ffmpeg then doesn't start.
+_LIBRARY_VARS = ("LD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES")
+# Inside a Flatpak app (an editor's terminal, say) the app's own libraries come
+# first even without such a setting; the system's ffmpeg needs the system's.
+_FLATPAK = os.path.exists("/.flatpak-info")
+_SYSTEM_LIBRARIES = f"/usr/lib/{os.uname().machine}-linux-gnu:/usr/lib" if hasattr(os, "uname") else ""
+_USUAL_FOLDERS = () if sys.platform == "win32" else ("/usr/bin", "/usr/local/bin", "/opt/homebrew/bin")
+_ffmpeg: tuple[float, Ffmpeg] | None = None
+
+
+def ffmpeg() -> Ffmpeg:
+    """An ffmpeg that really starts. Finding the file isn't enough: the first
+    one on the PATH may be broken, or be unable to run in our environment."""
+    global _ffmpeg
+    hit = _ffmpeg
+    if hit and time.time() - hit[0] < _VERSION_TTL:
+        return hit[1]
+    found = _find_ffmpeg()
+    _ffmpeg = (time.time(), found) if found.path else None      # look again until there is one
+    return found
+
+
+def _find_ffmpeg() -> Ffmpeg:
+    folders = [*os.environ.get("PATH", "").split(os.pathsep), *_USUAL_FOLDERS]
+    paths = dict.fromkeys(p for p in (shutil.which("ffmpeg", path=f) for f in folders if f) if p)
+    attempts: list[str | None] = [None]
+    if any(os.environ.get(v) for v in _LIBRARY_VARS):
+        attempts.append("")
+    if _FLATPAK:
+        attempts.append(_SYSTEM_LIBRARIES)
+    problem = None
+    for path in paths:
+        for libraries in attempts:
+            version, why = _try_ffmpeg(path, _with_libraries(os.environ, libraries))
+            if version:
+                return Ffmpeg(path, version, libraries)
+            problem = problem or f"{path} doesn't start: {why}"
+    if problem and _FLATPAK:
+        problem = ("Chive runs inside a Flatpak app, where ffmpeg doesn't start. "
+                   f"Start Chive from your system's own terminal instead. ({problem})")
+    return Ffmpeg(problem=problem or "ffmpeg is not installed")
+
+
+def _try_ffmpeg(path: str, env: dict[str, str]) -> tuple[str | None, str]:
+    """(version, why not). The same call yt-dlp makes to see if ffmpeg works."""
+    try:
+        r = subprocess.run([path, "-bsfs"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", timeout=15, env=env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, str(exc)
+    if r.returncode:
+        lines = r.stdout.strip().splitlines()
+        return None, lines[-1] if lines else f"it stops with exit code {r.returncode}"
+    m = re.search(r"version (\S+)", r.stdout)
+    return (m[1][:24] if m else "ok"), ""
+
+
+def _with_libraries(env, libraries: str | None) -> dict[str, str]:
+    if libraries is None:
+        return dict(env)
+    env = {k: v for k, v in env.items() if k not in _LIBRARY_VARS}
+    return {**env, "LD_LIBRARY_PATH": libraries} if libraries else env
+
+
+def ffmpeg_args() -> list[str]:
+    """Point yt-dlp to our ffmpeg, unless it would find the same one."""
+    path = ffmpeg().path
+    return ["--ffmpeg-location", path] if path and path != shutil.which("ffmpeg") else []
+
+
+def download_env() -> dict[str, str]:
+    return _with_libraries(utf8_env(), ffmpeg().libraries)
 
 
 def ffprobe_available() -> bool:
     """ffmpeg's companion. It normally comes along, but some builds and manual
-    copies leave it out, and cutting SponsorBlock segments fails without it."""
+    copies leave it out. The runner manages without it; the yt-dlp binary
+    can't cut SponsorBlock segments then."""
     return shutil.which("ffprobe") is not None
 
 
@@ -100,15 +182,6 @@ def version() -> str | None:
         base = base_cmd()
         return _probe(base + ["--version"]) if base else None
     return _cached("yt-dlp", compute)
-
-
-def ffmpeg_version() -> str | None:
-    def compute():
-        if not ffmpeg_available():
-            return None
-        raw = _probe(["ffmpeg", "-version"]) or ""
-        return raw.replace("ffmpeg version ", "")[:24] or None
-    return _cached("ffmpeg", compute)
 
 
 def youtube_support() -> tuple[str | None, str | None]:
