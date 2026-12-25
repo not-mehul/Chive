@@ -377,6 +377,18 @@ const tests = {
     assert.ok(await page.locator("#patch").isHidden());
   },
 
+  async "a log that can't be fetched says what to check, and appears once it can"({ page, on, emit, text }) {
+    let reachable = false;
+    await page.route((url) => url.pathname === "/api/queue/output", (route) => (reachable
+      ? route.fulfill({ json: { lines: ["hello"], available: true, status: "completed" } }) : route.abort()));
+    await emit({ type: "queued", items: [queued("a", "failed")] });
+    await page.click('.qitem [data-action="log"]');
+    await until(async () => /Chive didn't answer/.test(await text("#log-modal-body")), "the explanation");
+    assert.match(await text("#log-modal-body"), /still running.*ad blocker/s);
+    reachable = true;
+    await until(async () => await text("#log-modal-body") === "hello", "the log");
+  },
+
   async "messages stack, and the same one isn't shown twice"({ page, emit }) {
     for (const message of ["one", "two", "two", "three"]) await emit({ type: "notice", message });
     assert.deepEqual(await page.locator(".toast").allInnerTexts(), ["one", "two", "three"]);

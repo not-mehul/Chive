@@ -68,6 +68,8 @@ try {
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(e.message));
 
+  // An ad blocker's tracking list (EasyPrivacy) has this rule. Chive must not need such an address.
+  await page.route(/\/log\?id=/, (route) => route.abort());
   await page.goto(BASE);
   await page.waitForSelector('#conn-pill[data-state="live"]');
   step("page loads and the live event stream connects");

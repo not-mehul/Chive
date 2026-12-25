@@ -215,12 +215,12 @@ class QueueEndpointTests(ApiTestCase):
             self.assertEqual(self.post("/api/queue/remove", bad).status_code, 400, bad)
 
     def test_log_endpoint(self):
-        self.assertEqual(self.client.get("/api/queue/log").status_code, 400)
-        r = self.client.get("/api/queue/log?id=missing").get_json()
+        self.assertEqual(self.client.get("/api/queue/output").status_code, 400)
+        r = self.client.get("/api/queue/output?id=missing").get_json()
         self.assertEqual(r, {"lines": [], "available": False, "status": None})
         (a,) = self.m.add([{"video_id": "a"}], "1080p", [])
         self.m._log_line(a.id, "hello")
-        r = self.client.get(f"/api/queue/log?id={a.id}").get_json()
+        r = self.client.get(f"/api/queue/output?id={a.id}").get_json()
         self.assertEqual(r, {"lines": ["hello"], "available": True, "status": "pending"})
 
     def test_reveal_creates_missing_destination(self):
