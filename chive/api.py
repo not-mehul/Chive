@@ -336,11 +336,36 @@ def create_app(manager: QueueManager,
     def api_library():
         a = request.args
         sort = a.get("sort") if a.get("sort") in catalog.SORTS else "recent"
-        return jsonify(catalog.list_library(
-            manager.download_dir, manager.library, query=a.get("q", ""),
-            source=a.get("source") if a.get("source") in catalog.SOURCES else "",
+        found = catalog.list_library(
+            manager.download_dir, manager.library, query=a.get("q", ""), source=_library_source(),
             sort=sort, offset=_int_arg(a, "offset", 0, lo=0),
-            limit=_int_arg(a, "limit", 60, lo=1, hi=5000)))
+            limit=_int_arg(a, "limit", 60, lo=1, hi=5000), folder=a.get("folder"))
+        for it in found["items"]:
+            it.update(manager.playback.of(it["path"]))
+        return jsonify(found)
+
+    def _library_source():
+        source = request.args.get("source")
+        return source if source in catalog.SOURCES else ""
+
+    @app.get("/api/library/groups")
+    def api_library_groups():
+        a = request.args
+        return jsonify(catalog.list_groups(manager.download_dir, manager.library, query=a.get("q", ""),
+                                           source=_library_source(), sort=a.get("sort", "")))
+
+    @app.post("/api/library/position")
+    def api_library_position():
+        """Where the player is in a file, to go on from there another time."""
+        data = _body()
+        try:
+            path = catalog.resolve_rel(manager.download_dir, data.get("path") or "", catalog.MEDIA_EXTS)
+            rel = catalog.rel_of(manager.download_dir, path)
+            return jsonify(manager.playback.note(rel, data.get("position"), data.get("duration")))
+        except (TypeError, ValueError) as exc:
+            return _error(str(exc), 400)
+        except FileNotFoundError:
+            return _error("file not found", 404)
 
     @app.route("/api/library/file", methods=["GET", "HEAD"])
     def api_library_file():
@@ -363,6 +388,7 @@ def create_app(manager: QueueManager,
             return _error("file not found", 404)
         except OSError as exc:
             return _error(f"could not delete: {exc}", 500)
+        manager.playback.forget(_body().get("path"))
         item = result.pop("item")
         still_there = item and item["video_id"] in manager.library.ids(
             manager.download_dir, item["source"], item["collection"])      # an album's other tracks

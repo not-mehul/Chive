@@ -2,6 +2,7 @@
 feeds, OPML, followed-show syncing, and their API endpoints."""
 
 import json
+import os
 import time
 import unittest
 import xml.etree.ElementTree as ET
@@ -14,6 +15,7 @@ from support import fake_command, make_manager, status_of, wait_for
 from chive import catalog, feeds, library, podcasts, subscriptions, youtube
 from chive.api import create_app
 from chive.manager import QueueManager
+from chive.playback import Playback
 
 
 def _populate(root: Path) -> None:
@@ -72,6 +74,39 @@ class CatalogTests(unittest.TestCase):
         page = L(sort="title", offset=2, limit=2)
         self.assertEqual((len(page["items"]), page["total"]), (2, 6))
 
+    def test_groups_are_the_folders(self):
+        self.index.record(self.root, [{"path": str(self.root / f"Music/Band/Album/{n}.mp3"), "title": n, "track": t}
+                                      for t, n in ((1, "01 - Intro"), (2, "02 - Song"))],
+                          {"source": "music", "collection": "The Album", "artist": "Band", "thumbnail": "https://t/1"})
+        G = lambda **kw: catalog.list_groups(self.root, self.index, **kw)
+        d = G(sort="title")
+        self.assertEqual([(g["name"], g["folder"], g["count"]) for g in d["groups"]], [
+            ("Garden Talk", "Garden Talk", 1), ("Loose files", "", 1), ("Someone", "Web/Vimeo/Someone", 1),
+            ("The Album", "Music/Band/Album", 2), ("Uploader", "Uploader", 1)])
+        album = d["groups"][3]
+        self.assertEqual((album["artist"], album["cover"], album["thumbnail"], album["size"], album["kind"]),
+                         ("Band", "Music/Band/Album/cover.jpg", "https://t/1", 2500, "audio"))
+        self.assertEqual((d["total"], d["counts"]["music"]), (5, 2))
+        self.assertEqual([g["name"] for g in G(source="music")["groups"]], ["The Album"])
+        self.assertEqual([(g["name"], g["count"]) for g in G(query="intro")["groups"]], [("The Album", 1)])
+        self.assertEqual(G(sort="size")["groups"][0]["name"], "Uploader")
+        os.utime(self.root / "loose.mp3", (2e9, 2e9))
+        catalog.invalidate()
+        self.assertEqual(G()["groups"][0]["folder"], "")                  # newest first
+        L = lambda f: [i["title"] for i in catalog.list_library(self.root, self.index, folder=f, sort="collection")["items"]]
+        self.assertEqual(L("Music/Band/Album"), ["01 - Intro", "02 - Song"])
+        self.assertEqual((L(""), L("Music")), (["loose"], []))
+
+    def test_episodes_play_in_the_order_they_came_out(self):
+        for n, (name, date) in enumerate((("B", "20250101"), ("A", "2025-02-01"), ("C", "20241231"))):
+            p = self.root / "Pod" / f"{name}.mp3"
+            p.parent.mkdir(exist_ok=True)
+            p.write_bytes(b"x")
+            self.index.record(self.root, [{"path": str(p)}], {"source": "podcast", "title": name, "date": date, "video_id": str(n)})
+        catalog.invalidate()
+        got = catalog.list_library(self.root, self.index, folder="Pod", sort="collection")
+        self.assertEqual([i["title"] for i in got["items"]], ["C", "B", "A"])
+
     def test_resolve_rel_refuses_escapes(self):
         outside = self.root.parent / "outside.mp3"
         outside.write_bytes(b"x")
@@ -116,6 +151,33 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(again.get("loose.mp3")["title"], "Loose")
         again.forget("loose.mp3")
         self.assertIsNone(catalog.LibraryIndex(path).get("loose.mp3"))
+
+
+class PlaybackTests(unittest.TestCase):
+    def setUp(self):
+        self.path = support.tmpdir() / "playback.json"
+        self.p = Playback(self.path)
+
+    def test_goes_on_where_you_stopped_until_it_is_played(self):
+        self.assertEqual(self.p.note("a", 8, 600)["position"], 0)             # hardly begun
+        self.assertEqual(self.p.note("a", 200.04, 600)["position"], 200)
+        self.assertEqual(Playback(self.path).of("a")["position"], 200)
+        done = self.p.note("a", 580, 600)
+        self.assertEqual((done["position"], done["played"]), (0, True))
+        again = self.p.note("a", 100, 600)                                  # played, and on again
+        self.assertEqual((again["position"], again["played"]), (100, True))
+        self.assertFalse(self.p.note("short", 9, 20)["played"])              # a short clip isn't over at once
+        self.assertEqual(self.p.note("live", 100, None)["position"], 100)
+        self.p.forget("a")
+        self.assertEqual(Playback(self.path).of("a"), {"position": 0, "played": False, "played_at": None})
+
+    def test_bad_values_and_damaged_files(self):
+        for bad in ((float("nan"), 5), (-1, 5), (5, float("inf")), ("x", 5)):
+            with self.assertRaises(ValueError):
+                self.p.note("a", *bad)
+        self.path.write_text('{"files": {"a": 5, "b": {"at": "x", "when": 1}, "c": {"at": 50, "when": 1}}}')
+        p = Playback(self.path)
+        self.assertEqual([p.of(k)["position"] for k in "abc"], [0, 0, 50])
 
 
 class FeedTests(unittest.TestCase):
@@ -486,6 +548,21 @@ class LibraryApiTests(unittest.TestCase):
         self.assertEqual((d["total"], len(d["items"])), (2, 1))
         d = self.client.get("/api/library?source=bogus&sort=bogus&offset=-5").get_json()
         self.assertEqual(d["total"], 6)
+
+    def test_groups_and_positions(self):
+        groups = self.client.get("/api/library/groups?source=music&sort=title").get_json()["groups"]
+        self.assertEqual([g["folder"] for g in groups], ["Music/Band/Album"])
+        path = "Music/Band/Album/02 - Song.mp3"
+        r = self.client.post("/api/library/position", json={"path": path, "position": 60, "duration": 300})
+        self.assertEqual(r.get_json()["position"], 60)
+        items = lambda: self.client.get("/api/library?folder=Music/Band/Album&sort=collection").get_json()["items"]
+        self.assertEqual([i["position"] for i in items()], [0, 60])
+        for bad, status in (({"path": path}, 400), ({"path": "../x.mp3", "position": 5}, 400),
+                            ({"path": "none.mp3", "position": 5}, 404), ({"path": path, "position": "x"}, 400)):
+            self.assertEqual(self.client.post("/api/library/position", json=bad).status_code, status, bad)
+        # A file that is deleted and downloaded again starts from the beginning.
+        self.client.post("/api/library/delete", json={"path": path})
+        self.assertEqual(self.m.playback.of(path)["position"], 0)
 
     def test_file_serving_supports_ranges_and_refuses_escapes(self):
         r = self.client.get("/api/library/file?path=loose.mp3", headers={"Range": "bytes=0-9"})

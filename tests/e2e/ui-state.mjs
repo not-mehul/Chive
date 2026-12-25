@@ -555,6 +555,61 @@ const tests = {
     await until(() => requests.some((r) => r.hours_limited), "the hours to be saved");
     assert.deepEqual(requests.at(-1), { path: "/api/settings", hours_limited: true, hours_from: "22:30", hours_to: "07:00" });
   },
+
+  async "an album is played through, going on where you stopped"({ page, on, requests, focused, text }) {
+    // Half a second of silence, long enough to play and to end.
+    const wav = Buffer.alloc(44 + 4000);
+    wav.write("RIFF", 0); wav.writeUInt32LE(4036, 4); wav.write("WAVEfmt ", 8);
+    for (const [at, n] of [[16, 16], [24, 8000], [28, 8000], [40, 4000]]) wav.writeUInt32LE(n, at);
+    for (const [at, n] of [[20, 1], [22, 1], [32, 1], [34, 8]]) wav.writeUInt16LE(n, at);
+    wav.write("data", 36); wav.fill(128, 44);
+    await page.route((u) => u.pathname === "/api/library/file", (r) => {
+      const from = Number((/bytes=(\d+)/.exec(r.request().headers().range) || [0, 0])[1]);      // needed to seek
+      return r.fulfill({ status: 206, contentType: "audio/wav", body: wav.subarray(from),
+        headers: { "Accept-Ranges": "bytes", "Content-Range": `bytes ${from}-${wav.length - 1}/${wav.length}` } });
+    });
+    const track = (n, x = {}) => ({ path: `Music/B/A/${n}.mp3`, title: `Track ${n}`, track: n, size: 1, duration: 100, kind: "audio",
+      source: "music", collection: "A", artist: "B", position: 0, played: false, played_at: null, ...x });
+    const tracks = [track(1, { played: true, played_at: 5 }), track(2), track(3, { position: 0.3 })];
+    const counts = { music: 3 };
+    await on("/api/library", (_, u) => (u.searchParams.has("folder") ? { items: tracks, total: 3, counts, total_size: 3 }
+      : { items: [], total: 0, counts, total_size: 3 }));
+    await on("/api/library/groups", () => ({ groups: [{ folder: "Music/B/A", name: "The A", artist: "B", source: "music", kind: "audio",
+      count: 3, size: 3 }], total: 1, counts, total_size: 3 }));
+    await on("/api/library/position", ({ path }) => ({ position: path.endsWith("3.mp3") ? 40 : 0, played: !path.endsWith("3.mp3"), played_at: 9 }));
+    await page.click("#tab-library");
+    await page.click('#lib-views [data-view="groups"]');
+    await page.click('.lib-group-card:has-text("3 tracks") .lib-art');
+    await page.waitForSelector(".lib-card:not(.lib-group-card)");
+    assert.equal(await text("#lib-group-meta"), "B · 3 files · 5:00");
+    assert.ok(await page.locator("#lib-toolbar").isHidden());
+    await page.click('#lib-group-play:has-text("Continue")');
+    // Track 1 was played before: this starts at 2, then goes on to 3 by itself.
+    await page.waitForFunction(() => document.querySelector("#player-title").textContent === "Track 3");
+    const told = requests.filter((r) => r.path.includes("/2.mp3") || r.path === "/api/library/position");
+    assert.ok(told.length, "the end of track 2 was reported");
+    assert.equal(await text("#player-place"), "3 of 3");
+    await page.waitForSelector('#player-body .link-btn:has-text("Start over")');
+    assert.ok(await page.evaluate(() => document.querySelector("#player-body audio").currentTime) >= 0.29, "it went on at 0.3 s");
+    assert.ok(await page.locator("#player-next").isDisabled());
+    await page.click("#player-prev");
+    assert.equal(await text("#player-title"), "Track 2");
+    await page.locator('label[for="player-on"]').click();
+    await page.waitForFunction(() => document.querySelector("#player-body audio").ended);
+    await sleep(100);
+    assert.equal(await text("#player-title"), "Track 2", "it stays when told not to play on");
+    await page.click("#player-next");
+    await page.waitForFunction(() => document.querySelector("#player-body audio").currentTime > 0);
+    await page.keyboard.press("Escape");
+    await page.waitForSelector('.lib-card[data-path="Music/B/A/3.mp3"]:has-text("1:00 left")');
+    assert.equal(await page.locator("#player-body audio").count(), 0);
+    await page.click("#lib-back");
+    await page.waitForSelector(".lib-group-card");
+    await until(async () => (await focused()).startsWith("group:Music/B/A"), "the focus to return to the album");
+    await page.reload();
+    await page.click("#tab-library");
+    await page.waitForSelector(".lib-group-card");          // the view is remembered
+  },
 };
 
 let failures = 0;

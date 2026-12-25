@@ -207,8 +207,13 @@ def describe(root: Path, f: dict[str, Any], entry: dict[str, Any] | None,
     }
 
 
-def list_library(root: Path, index: LibraryIndex, query: str = "", source: str = "",
-                 sort: str = "recent", offset: int = 0, limit: int = 60) -> dict[str, Any]:
+def _folder(rel: str) -> str:
+    return rel.rpartition("/")[0]
+
+
+def _find(root: Path, index: LibraryIndex, query: str,
+          source: str) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """What matches, and how many files there are of each source in all."""
     entries = index.snapshot()
     covers: dict[str, str | None] = {}
     items = [describe(root, f, entries.get(f["rel"]), covers) for f in scan(root)]
@@ -221,10 +226,51 @@ def list_library(root: Path, index: LibraryIndex, query: str = "", source: str =
     if q:
         items = [it for it in items if q in " ".join(
             str(it.get(k) or "") for k in ("title", "collection", "artist", "path")).lower()]
+    return items, counts
+
+
+def list_groups(root: Path, index: LibraryIndex, query: str = "", source: str = "",
+                sort: str = "recent") -> dict[str, Any]:
+    """The Library by album, show and channel: each is a folder on disk."""
+    items, counts = _find(root, index, query, source)
+    folders: dict[str, list[dict[str, Any]]] = {}
+    for it in sorted(items, key=lambda it: it["mtime"], reverse=True):
+        folders.setdefault(_folder(it["path"]), []).append(it)
+    groups = []
+    for folder, files in folders.items():       # newest file first
+        def common(key, files=files):
+            values = [it[key] for it in files if it.get(key)]
+            return max(set(values), key=values.count) if values else None
+        what = common("source")
+        groups.append({
+            "folder": folder, "source": what, "count": len(files),
+            "name": (common("collection") if folder else None) or "Loose files",
+            "artist": common("artist") if what == "music" else None,
+            "size": sum(it["size"] for it in files), "mtime": files[0]["mtime"],
+            "cover": files[0]["cover"],
+            "thumbnail": next((it["thumbnail"] for it in files if it["thumbnail"]), None),
+            "kind": "video" if any(it["kind"] == "video" for it in files) else "audio",
+        })
+    if sort == "size":
+        groups.sort(key=lambda g: g["size"], reverse=True)
+    elif sort in ("title", "collection"):
+        groups.sort(key=lambda g: g["name"].lower())
+    return {"groups": groups, "total": len(groups), "counts": counts,
+            "total_size": sum(g["size"] for g in groups)}
+
+
+def list_library(root: Path, index: LibraryIndex, query: str = "", source: str = "",
+                 sort: str = "recent", offset: int = 0, limit: int = 60,
+                 folder: str | None = None) -> dict[str, Any]:
+    items, counts = _find(root, index, query, source)
+    if folder is not None:
+        items = [it for it in items if _folder(it["path"]) == folder]
     if sort == "title":
         items.sort(key=lambda it: it["title"].lower())
     elif sort == "collection":
+        # Within one: by track number, else in the order they came out.
         items.sort(key=lambda it: ((it["collection"] or "").lower(), it.get("track") or 0,
+                                   re.sub(r"\D", "", it["date"] or "") if not it.get("track") else "",
                                    it["title"].lower()))
     elif sort == "size":
         items.sort(key=lambda it: it["size"], reverse=True)

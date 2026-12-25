@@ -1768,7 +1768,7 @@ input[type="search"] { -webkit-appearance: none; appearance: none; }
   overflow: hidden;
 }
 .lib-meta { font-size: 0.75rem; color: var(--text-mute); line-height: 1.4; }
-.lib-foot { display: flex; align-items: center; gap: 0.25rem; margin-top: auto; padding-top: 0.35rem; }
+.lib-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; margin-top: auto; padding-top: 0.35rem; }
 .lib-foot .spacer { flex: 1; }
 .lib-src { font-size: 0.625rem; }
 .src-podcast { color: var(--blossom-text); border-color: var(--blossom); }
@@ -1830,6 +1830,24 @@ input[type="search"] { -webkit-appearance: none; appearance: none; }
   border: 1px solid var(--border-soft);
 }
 .player-meta { margin: 0; text-align: center; }
+.player-nav {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem;
+  padding: 0.7rem 1rem;
+  border-top: 1px solid var(--border-soft);
+  font-size: 0.8125rem;
+  color: var(--text-mute);
+}
+.player-nav .spacer { flex: 1; }
+
+.lib-card.lib-group-card .lib-art { aspect-ratio: 1 / 1; }
+.lib-views button { padding: 0.55rem 0.8rem; font-size: 0.6875rem; letter-spacing: 0.1em; }
+.lib-group { display: flex; align-items: center; gap: 1rem; margin-bottom: 1.1rem; }
+.lib-group-text { flex: 1; min-width: 0; }
+.lib-group-name { margin: 0; font-family: var(--serif); font-weight: 400; font-size: 1.25rem; color: var(--text-high); overflow-wrap: anywhere; }
+.lib-group-text .lib-meta { margin: 0.15rem 0 0; }
+.lib-group .btn { flex-shrink: 0; }
+.lib-progress { position: absolute; inset: auto 0 0 0; height: 4px; background: rgba(0, 0, 0, 0.55); }
+.lib-progress span { display: block; height: 100%; background: var(--chive); }
 
 @media (max-width: 640px) {
   .lib-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }

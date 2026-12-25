@@ -24,6 +24,7 @@ from typing import IO, Any
 
 from . import catalog, commands, config, library, music, podcasts, progress, schedule, ytdlp
 from .models import FINISHED_STATUSES, SOURCES, QueueItem
+from .playback import Playback
 from .settings import Settings
 from .util import (
     atomic_write_json,
@@ -62,6 +63,7 @@ class QueueManager:
         self.item_log_dir = item_log_dir
         # The library index lives next to the state file.
         self.library = catalog.LibraryIndex(library_file or state_file.with_name("library.json"))
+        self.playback = Playback(state_file.with_name("playback.json"))
         self.seen_episodes = library.SeenEpisodes(state_file.with_name("podcasts-seen.json"))
         self.state_warning: str | None = None
         self._lock = threading.Lock()
@@ -94,7 +96,7 @@ class QueueManager:
 
     def _load(self) -> None:
         data, problem = load_json_safely(self.state_file)
-        problems = (problem, self.library.warning, self.seen_episodes.warning)
+        problems = (problem, self.library.warning, self.seen_episodes.warning, self.playback.warning)
         self.state_warning = " ".join(w for w in problems if w) or None
         self._settings = Settings.from_dict(data)
         for raw in data.get("queue") or []:
