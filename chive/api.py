@@ -434,7 +434,8 @@ def create_app(manager: QueueManager,
             return _error(str(exc), 400)
         return jsonify({"added": [asdict(i) for i in added], "count": len(added)})
 
-    @app.get("/api/queue/log")
+    # Not ".../log?id=": ad blockers take that for a tracker and stop it.
+    @app.get("/api/queue/output")
     def api_queue_log():
         item_id = request.args.get("id")
         if not item_id:

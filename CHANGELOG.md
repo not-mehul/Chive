@@ -3,6 +3,14 @@
 All notable changes to Chive are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.6.1] — 2026-12-25
+
+### Fixed
+- The log window works with an ad blocker. Its address looked like a tracker's
+  to EasyPrivacy, a list that uBlock Origin and others use.
+- When Chive doesn't answer, the page says what to check, instead of the
+  browser's "NetworkError when attempting to fetch resource".
+
 ## [1.6.0] — 2026-12-25
 
 ### Changed

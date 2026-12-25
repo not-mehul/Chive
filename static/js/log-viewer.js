@@ -36,10 +36,10 @@ async function refresh(token) {
   if (token !== current.token) return;
   let data;
   try {
-    data = await getJSON(`/api/queue/log?id=${encodeURIComponent(current.id)}`);
+    data = await getJSON(`/api/queue/output?id=${encodeURIComponent(current.id)}`);
   } catch (err) {
     if (token !== current.token) return;
-    if (!current.text) $("#log-modal-body").textContent = `Could not load the log: ${err.message || err}.`;
+    if (!current.text) $("#log-modal-body").textContent = `Could not load the log. ${err.message || err}`;
     schedule(token);        // transient while following — try again
     return;
   }
