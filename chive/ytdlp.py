@@ -268,6 +268,9 @@ def explain_update_failure(output: str) -> str | None:
         return ("This Python is managed by your system (PEP 668), so pip won't "
                 "update it. Run Chive from a virtual environment "
                 "(python -m venv .venv) and install requirements there.")
+    if "no module named pip" in low:
+        return ("This Python has no pip to update yt-dlp with. Install Chive again "
+                "(for example: pipx reinstall chive) to get both.")
     if "permission denied" in low or "access is denied" in low:
         return ("No permission to update yt-dlp in this location. Update it "
                 "from a terminal, or run Chive from a virtual environment.")

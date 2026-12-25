@@ -2,6 +2,7 @@
 
     python server.py            → http://127.0.0.1:8765
     chive                       the same, once installed with pip or pipx
+    chive --port 9000 --open    on another port, and open it in the browser
 
 Configuration is via environment variables (CHIVE_HOST, CHIVE_PORT,
 CHIVE_STATE_DIR, CHIVE_DOWNLOAD_DIR, CHIVE_ALLOWED_HOSTS, CHIVE_DEBUG); see
@@ -10,10 +11,13 @@ the README.
 
 from __future__ import annotations
 
+import argparse
 import atexit
 import signal
 import socket
 import sys
+import threading
+import webbrowser
 
 from . import __version__, config, ytdlp
 from .api import allowed_hosts_for, create_app
@@ -21,8 +25,25 @@ from .manager import QueueManager
 from .subscriptions import AutoSync
 
 
+def _options(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="chive", description="Archive YouTube, podcasts and music on this computer.")
+    parser.add_argument("--host", default=config.env("HOST") or "127.0.0.1",
+                        help="address to listen on (default: %(default)s, this computer only)")
+    parser.add_argument("--port", default=config.env("PORT") or "8765",
+                        help="port to listen on (default: %(default)s)")
+    parser.add_argument("--open", action="store_true", help="open Chive in the browser")
+    parser.add_argument("--version", action="version", version=f"Chive {__version__}")
+    return parser.parse_args(argv)
+
+
+def _address(host: str, port: int) -> str:
+    """Where a browser on this computer finds it."""
+    return f"http://{'localhost' if host in ('0.0.0.0', '::') else host}:{port}"
+
+
 def _banner(host: str, port: int) -> None:
-    print(f"\nChive {__version__} 🌱  →  http://{host}:{port}")
+    print(f"\nChive {__version__} 🌱  →  {_address(host, port)}")
     print(f"State file:       {config.STATE_FILE}")
     if ytdlp.runner_cmd() is not None:
         print(f"yt-dlp:           API runner ({ytdlp.version() or '?'}) — progress streams")
@@ -73,12 +94,13 @@ def _require_free_port(host: str, port: int) -> None:
                  f"by setting CHIVE_PORT, for example CHIVE_PORT={8766 if port == 8765 else 8765}.")
 
 
-def main() -> None:
-    host = config.env("HOST") or "127.0.0.1"
+def main(argv: list[str] | None = None) -> None:
+    options = _options(argv)
+    host = options.host
     try:
-        port = int(config.env("PORT") or "8765")
+        port = int(options.port)
     except ValueError:
-        sys.exit("CHIVE_PORT must be a number")
+        sys.exit("The port (CHIVE_PORT or --port) must be a number")
     _require_free_port(host, port)
 
     manager = QueueManager()
@@ -91,6 +113,10 @@ def main() -> None:
     # outlive the server.
     atexit.register(manager.shutdown)
     _exit_on_signals()
+    if options.open:        # once it answers
+        opener = threading.Timer(1.0, webbrowser.open, [_address(host, port)])
+        opener.daemon = True
+        opener.start()
 
     try:
         try:

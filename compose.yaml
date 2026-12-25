@@ -1,0 +1,17 @@
+# docker compose up -d   →   http://localhost:8765
+services:
+  chive:
+    build: .
+    image: chive
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8765:8765"       # this computer only: Chive has no password
+    environment:
+      TZ: ${TZ:-UTC}                # your time zone, such as Europe/London, for the download hours
+    user: "${CHIVE_UID:-1000}:${CHIVE_GID:-1000}"     # who owns the downloads (see: id -u, id -g)
+    volumes:
+      - config:/config
+      - ${CHIVE_DOWNLOADS:-./downloads}:/downloads
+volumes:
+  config:

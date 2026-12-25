@@ -2,8 +2,8 @@
 
 **ar·chive** — snip the fluff, keep the good stuff.
 
-![CI](https://github.com/not-mehul/ytarchive/actions/workflows/ci.yml/badge.svg)
-![version](https://img.shields.io/badge/version-1.4.0-84c95c)
+![CI](https://github.com/not-mehul/Chive/actions/workflows/ci.yml/badge.svg)
+![version](https://img.shields.io/badge/version-1.5.0-84c95c)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 A local web app for archiving **YouTube, podcasts, music and almost any video
@@ -26,7 +26,8 @@ Everything routes through `http://127.0.0.1:8765`.
 - **YouTube** — scrape a channel/playlist or search by name/`@handle`; click a
   thumbnail to queue; filter & sort the whole channel; SponsorBlock remove/mark;
   subtitles; quality presets; already-downloaded videos are grayed out (with a
-  **Download again** button).
+  **Download again** button). **Follow** a channel or playlist to have its new
+  videos queued by themselves.
 - **Podcasts** — search shows, browse episodes, queue one or the whole feed.
   Episodes get real tags (show, host, date, artwork). **Follow** shows to keep
   them archived (auto-check every few hours, or on demand), **import/export
@@ -38,12 +39,15 @@ Everything routes through `http://127.0.0.1:8765`.
   square cover art — in `Music/<Artist>/<Album>/`.
 - **Any site** — anything yt-dlp supports (Vimeo, Twitch VODs, news sites…),
   single videos or playlists, saved under `Web/<site>/`.
-- **Library** — browse everything you've archived, search it, filter by
-  source, play it in the browser (seekable), save a copy, or delete it.
+- **Library** — browse everything you've archived, file by file or by album,
+  show and channel; search it, filter by source, play it in the browser (it
+  goes on where you stopped, and then to the next one), save a copy, or delete it.
 - **Queue** — parallel downloads, live progress/speed/ETA (also in the tab
   title, and in a bar that is always in view), aggregate stats,
   pause/resume/cancel/retry for one item or all, **undo** for anything you
-  take off the queue, live per-item logs, reveal-in-folder, and optional **desktop notifications**.
+  take off the queue, **reordering**, **options per item**, **download hours**
+  and a speed limit, another try after network errors, live per-item logs,
+  reveal-in-folder, and optional **desktop notifications**.
 - **Design** — an editorial Dusk/Dawn theme, keyboard-accessible (press `/`
   to search), respects reduced motion, a few easter eggs.
 
@@ -104,8 +108,42 @@ python3 server.py
 
 Then open <http://127.0.0.1:8765>.
 
-Or install it as a command: `pip install .` (or `pipx install .`) in this
-folder, then run `chive`.
+### As a command
+
+With [pipx](https://pipx.pypa.io) you need neither this folder nor a virtual
+environment, only ffmpeg:
+
+```sh
+pipx install git+https://github.com/not-mehul/Chive
+chive --open
+```
+
+`chive --help` lists its options. `pipx reinstall chive` updates it.
+(In a copy of this folder, `pipx install .` or `pip install .` do the same.)
+
+### With Docker
+
+The image has ffmpeg, yt-dlp and Deno in it. In a copy of this folder:
+
+```sh
+mkdir -p downloads        # first, or Docker makes one that only root can write to
+docker compose up -d
+```
+
+Then open <http://localhost:8765>. Downloads go to `./downloads`; put another
+folder in `CHIVE_DOWNLOADS`, for example in a `.env` file:
+
+```sh
+CHIVE_DOWNLOADS=/home/you/Videos/Chive
+CHIVE_UID=1000              # who owns the files: `id -u` and `id -g`
+CHIVE_GID=1000
+TZ=Europe/London            # your time zone, for the download hours
+```
+
+The download folder has to exist and belong to that user. Chive has no
+password, so the image is only reachable from the computer it runs on. *Reveal
+in folder* and reading cookies from a browser don't work from a container; use
+a cookies file in the download folder instead (`/downloads/cookies.txt`).
 
 ### Configuration
 
@@ -154,6 +192,22 @@ $env:CHIVE_PORT="9000"; python server.py
    size, ETA). Each row has a **log** button to inspect the yt-dlp output — it
    follows a running download live and is kept across restarts;
    failed items can be diagnosed without re-running in a terminal.
+6. Change what waits: drag a row by its handle (or focus the handle and press
+   the arrow keys), put it next with the arrow button, or give it its own
+   quality, subtitles and SponsorBlock with the **Options** button. Tick rows to
+   do it for several at once.
+7. Under Settings → *Downloads*, limit downloads to certain **hours** and to a
+   **speed**. A download that fails on a network error is tried again after 1,
+   5, 20 and 60 minutes, while the others go on; *Try now* doesn't wait.
+
+### Following channels
+
+Fetch a channel or playlist and press **Follow**. Chive remembers the videos
+that are there, and queues whatever is added from then on, once, in the quality
+beside *Fetch* (and Shorts only if you were showing them). *Check for new* looks
+right away; under Settings → *Music & following* you can have Chive look every
+few hours by itself, start the queue and tell you. It checks podcasts and
+channels alike. Upcoming and live streams wait until they are over.
 
 ### Music
 
@@ -179,7 +233,9 @@ The **Library** tab lists every media file in your download folder — with the
 metadata Chive recorded when it finished (title, show/album, artist, track),
 or described from file and folder names for anything older or added by hand.
 Search, filter by source, sort, play in the browser (with seeking), save a
-copy, or delete. Deleting also removes subtitles/thumbnails next to the file
+copy, or delete. **Albums & shows** groups the files by album, show and channel;
+open one to play it through, in order. Chive remembers where you stopped in
+each file, and *Continue* goes on from there. Deleting also removes subtitles/thumbnails next to the file
 and its entry in the download archive, so it can be downloaded again.
 
 ### Podcasts
@@ -319,9 +375,12 @@ do that on a network you trust.
 │   ├── library.py          #   file naming & already-downloaded detection
 │   ├── catalog.py          #   the Library: index, listing, safe access, delete
 │   ├── feeds.py            #   local podcast RSS feeds & OPML
-│   ├── subscriptions.py    #   followed podcasts & auto-sync
+│   ├── playback.py         #   where you stopped in each file
+│   ├── schedule.py         #   download hours & waits between tries
+│   ├── subscriptions.py    #   followed podcasts and channels & auto-check
 │   ├── api.py              #   Flask app, request guard, SSE
 │   └── util.py             #   formatting, disk, process helpers
+├── Dockerfile, compose.yaml
 ├── static/
 │   ├── index.html          # the page
 │   ├── style.css           # Dusk / Dawn themes
@@ -329,7 +388,10 @@ do that on a network you trust.
 │       ├── app.js          #   state, rendering, bindings
 │       ├── queue-model.js  #   pure queue/event logic
 │       ├── format.js       #   pure formatting
-│       ├── library.js      #   the Library view & player
+│       ├── queue-drag.js   #   reordering the queue
+│       ├── queue-options.js#   options for queue items
+│       ├── library.js      #   the Library view
+│       ├── player.js       #   its player
 │       ├── notifications.js#   desktop notifications, tab-title progress
 │       └── …               #   api, dom, modal, settings menu, log viewer, easter eggs
 │   └── fonts/              # self-hosted fonts (OFL)
@@ -349,7 +411,7 @@ npm run test:e2e                              # browser: end-to-end and UI state
 
 Everything runs offline: yt-dlp is mocked or scripted for unit tests, and the
 integration and end-to-end tests download from a local HTTP server. CI runs
-all of it on Linux and Windows.
+all of it on Linux and Windows, and builds the Docker image.
 
 ## Notes
 

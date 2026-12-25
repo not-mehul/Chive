@@ -3,6 +3,28 @@
 All notable changes to Chive are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] — 2026-12-25
+
+### Added
+- Follow YouTube channels and playlists: videos added from then on are queued,
+  by the same check that looks for new podcast episodes.
+- Quality, subtitles and SponsorBlock for one item in the queue, or for the
+  ones you tick.
+- Change the order of the queue: drag a row, use the arrow keys on its handle,
+  or press *Download next*.
+- Download hours: only start downloads between two times of day, with *Download
+  now* for an exception. And a speed limit.
+- A download that fails on a network error is tried again after 1, 5, 20 and 60
+  minutes. The rest of the queue goes on meanwhile.
+- The Library by album, show and channel. The player goes on where you stopped,
+  and then to the next one.
+- A Docker image and a compose file. `chive` has `--host`, `--port`, `--open`
+  and `--version`.
+
+### Fixed
+- *Update yt-dlp* works when Chive is installed with pipx or uv.
+- The CI badge in the README points to this repository.
+
 ## [1.4.0] — 2026-12-25
 
 ### Added
